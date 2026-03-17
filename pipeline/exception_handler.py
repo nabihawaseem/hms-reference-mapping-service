@@ -1,11 +1,5 @@
 from __future__ import annotations
 
-<<<<<<< HEAD
-from pydantic import BaseModel, Field
-
-from models.match_models import MatchCandidate, MatchResult
-from models.source_models import ParsedSourceRow
-=======
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -19,7 +13,6 @@ from pipeline.candidate_retriever import (
     build_proxy_candidate_index,
     retrieve_candidates_for_source,
 )
->>>>>>> 0bed516 (Performed: EDA on data)
 from utils.decorators import log_step, time_execution
 from utils.logger import get_logger
 
@@ -37,8 +30,6 @@ class ExceptionRow(BaseModel):
     description: str
     top_candidates: list[MatchCandidate] = Field(default_factory=list)
     reason: str
-<<<<<<< HEAD
-=======
     match_status: str
     failure_stage: str
     diagnostic_summary: str
@@ -48,7 +39,6 @@ class ExceptionRow(BaseModel):
     retrieval_path: str | None = None
     retrieval_candidate_count: int = 0
     retrieval_diagnostics: dict[str, Any] = Field(default_factory=dict)
->>>>>>> 0bed516 (Performed: EDA on data)
 
 
 def capture_exception(
@@ -69,8 +59,6 @@ def _has_conflicting_attributes(match_result: MatchResult) -> bool:
     return any(candidate.conflicting_attributes for candidate in match_result.top_candidates)
 
 
-<<<<<<< HEAD
-=======
 def _compact_retrieval_diagnostics(
     retrieval_result: CandidateRetrievalResult | None,
 ) -> dict[str, Any]:
@@ -136,17 +124,11 @@ def _classify_failure(
     return ("ambiguous_ranking", "Retrieved candidates did not reach a confident match outcome.")
 
 
->>>>>>> 0bed516 (Performed: EDA on data)
 @time_execution
 @log_step
 def handle_exception_rows(
     source_rows: list[ParsedSourceRow],
     match_results: list[MatchResult],
-<<<<<<< HEAD
-) -> list[ExceptionRow]:
-    """Collect rows that require manual review or were not matched."""
-    source_lookup = {row.row_id: row for row in source_rows}
-=======
     proxy_items: list[ProxyItem] | None = None,
 ) -> list[ExceptionRow]:
     """Collect rows that require manual review or were not matched."""
@@ -155,7 +137,6 @@ def handle_exception_rows(
     if proxy_items:
         candidate_index = build_proxy_candidate_index(proxy_items)
 
->>>>>>> 0bed516 (Performed: EDA on data)
     exception_rows: list[ExceptionRow] = []
 
     for match_result in match_results:
@@ -164,11 +145,6 @@ def handle_exception_rows(
             continue
 
         source_row = source_lookup.get(match_result.row_id)
-<<<<<<< HEAD
-        reason = match_result.reason
-        if has_conflicts:
-            reason = f"{reason} Conflicting attributes detected in top candidates."
-=======
         retrieval_result: CandidateRetrievalResult | None = None
         if source_row is not None and candidate_index is not None:
             retrieval_result = retrieve_candidates_for_source(source_row, candidate_index)
@@ -182,7 +158,6 @@ def handle_exception_rows(
             has_conflicts=has_conflicts,
             retrieval_result=retrieval_result,
         )
->>>>>>> 0bed516 (Performed: EDA on data)
 
         exception_rows.append(
             ExceptionRow(
@@ -190,8 +165,6 @@ def handle_exception_rows(
                 description=source_row.raw_description if source_row else "",
                 top_candidates=match_result.top_candidates,
                 reason=reason,
-<<<<<<< HEAD
-=======
                 match_status=match_result.status,
                 failure_stage=failure_stage,
                 diagnostic_summary=diagnostic_summary,
@@ -201,7 +174,6 @@ def handle_exception_rows(
                 retrieval_path=retrieval_result.retrieval_path if retrieval_result else None,
                 retrieval_candidate_count=len(retrieval_result.candidates) if retrieval_result else 0,
                 retrieval_diagnostics=_compact_retrieval_diagnostics(retrieval_result),
->>>>>>> 0bed516 (Performed: EDA on data)
             )
         )
 

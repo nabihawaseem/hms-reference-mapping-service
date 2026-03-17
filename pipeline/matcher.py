@@ -1,27 +1,19 @@
 from __future__ import annotations
 
 import json
-<<<<<<< HEAD
-=======
 import re
->>>>>>> 0bed516 (Performed: EDA on data)
 from functools import lru_cache
 from pathlib import Path
 
 from models.match_models import MatchCandidate, MatchResult
 from models.proxy_models import ProxyItem
 from models.source_models import ParsedSourceRow
-<<<<<<< HEAD
-=======
 from pipeline.candidate_retriever import build_proxy_candidate_index, retrieve_candidates_for_source
->>>>>>> 0bed516 (Performed: EDA on data)
 from utils.decorators import log_step, time_execution
 
 _SCORING_RULES_PATH = Path(__file__).resolve().parents[1] / "config" / "scoring_rules.json"
 _THRESHOLDS_PATH = Path(__file__).resolve().parents[1] / "config" / "thresholds.json"
 _CLUSTER_ATTRIBUTES = ("pack_size", "segment", "length_category")
-<<<<<<< HEAD
-=======
 _DEFAULT_DIRECT_ACCEPT_THRESHOLD = 0.85
 _DEFAULT_FAMILY_ACCEPT_THRESHOLD = 0.9
 _STRONG_FAMILY_CONFLICT_PREFIX = "family_conflict:"
@@ -80,7 +72,6 @@ _IDENTITY_EQUIVALENCE_GROUPS = (
     {"BOY", "BOYS"},
     {"GIRL", "GIRLS"},
 )
->>>>>>> 0bed516 (Performed: EDA on data)
 
 
 @lru_cache(maxsize=1)
@@ -101,8 +92,6 @@ def _tokenize(description: str) -> set[str]:
     return {token for token in description.split() if token}
 
 
-<<<<<<< HEAD
-=======
 def _normalize_identity_token(token: str) -> str:
     normalized = re.sub(r"[^A-Z0-9]", "", token.upper())
     return normalized
@@ -168,7 +157,6 @@ def _proxy_only_identity_penalty(
     return total_penalty, conflicts
 
 
->>>>>>> 0bed516 (Performed: EDA on data)
 def exact_match(
     source_row: ParsedSourceRow,
     proxy_records: list[ProxyItem],
@@ -215,17 +203,11 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
     raw_score = 0.0
     max_score = 0.0
 
-<<<<<<< HEAD
-    attribute_weights = {
-        "pack_size": scoring_rules.get("pack_size", 30.0),
-        "length_category": scoring_rules.get("length_category", 25.0),
-=======
     length_category_weight = scoring_rules.get("length_category", 25.0)
     wearable_length_bonus = scoring_rules.get("wearable_length_bonus", 12.0)
     attribute_weights = {
         "pack_size": scoring_rules.get("pack_size", 30.0),
         "length_category": length_category_weight + wearable_length_bonus,
->>>>>>> 0bed516 (Performed: EDA on data)
         "segment": scoring_rules.get("segment", 20.0),
         "color": scoring_rules.get("color", 5.0),
     }
@@ -260,9 +242,6 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
         else:
             missing_attributes.append(attribute_name)
 
-<<<<<<< HEAD
-    token_weight = scoring_rules.get("token_overlap", 2.0)
-=======
     source_identity_tokens = _identity_token_set(source_row.identity_tokens)
     proxy_identity_tokens = _identity_token_set(proxy_item.identity_tokens)
     source_strong_identity_tokens = sorted(source_identity_tokens & _STRONG_IDENTITY_TOKENS)
@@ -369,7 +348,6 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
         _append_unique(conflicting_attributes, conflict)
 
     token_weight = scoring_rules.get("token_overlap", 2.0) * 0.5
->>>>>>> 0bed516 (Performed: EDA on data)
     source_tokens = _tokenize(source_row.canonical_description)
     proxy_tokens = _tokenize(proxy_item.canonical_description)
     overlapping_tokens = source_tokens & proxy_tokens
@@ -377,10 +355,7 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
     raw_score += token_weight * len(overlapping_tokens)
 
     score = raw_score / max_score if max_score else 0.0
-<<<<<<< HEAD
-=======
     score = max(0.0, min(1.0, score))
->>>>>>> 0bed516 (Performed: EDA on data)
     return MatchCandidate(
         row_id=source_row.row_id,
         proxy_id=proxy_item.proxy_id,
@@ -444,65 +419,6 @@ def _build_exact_match_candidates(
     return rank_candidates(candidates)
 
 
-<<<<<<< HEAD
-def _build_match_result(
-    source_row: ParsedSourceRow,
-    candidates: list[MatchCandidate],
-) -> MatchResult:
-    if not candidates:
-        return MatchResult(
-            row_id=source_row.row_id,
-            status="no_match",
-            selected_proxy=None,
-            confidence=0.0,
-            reason="No proxy candidates available for this row.",
-            top_candidates=[],
-        )
-
-    top_candidate = candidates[0]
-    thresholds = _load_thresholds()
-    auto_accept = thresholds.get("auto_accept", 0.9)
-    review = thresholds.get("review", 0.6)
-    reject = thresholds.get("reject", 0.3)
-
-    if top_candidate.score >= auto_accept:
-        return MatchResult(
-            row_id=source_row.row_id,
-            status="matched",
-            selected_proxy=top_candidate.proxy_id,
-            confidence=top_candidate.score,
-            reason="Top candidate passed the deterministic auto-accept threshold.",
-            top_candidates=candidates,
-        )
-
-    if top_candidate.score < reject:
-        return MatchResult(
-            row_id=source_row.row_id,
-            status="no_match",
-            selected_proxy=None,
-            confidence=top_candidate.score,
-            reason="Top candidate score fell below the deterministic rejection threshold.",
-            top_candidates=candidates,
-        )
-
-    if top_candidate.score >= review:
-        return MatchResult(
-            row_id=source_row.row_id,
-            status="review",
-            selected_proxy=top_candidate.proxy_id,
-            confidence=top_candidate.score,
-            reason="Top candidate requires review after deterministic scoring.",
-            top_candidates=candidates,
-        )
-
-    return MatchResult(
-        row_id=source_row.row_id,
-        status="review",
-        selected_proxy=top_candidate.proxy_id,
-        confidence=top_candidate.score,
-        reason="Top candidate is below auto-accept and should be reviewed.",
-        top_candidates=candidates,
-=======
 def _score_gap(candidates: list[MatchCandidate]) -> float | None:
     if len(candidates) < 2:
         return None
@@ -546,7 +462,6 @@ def _build_stage_result(
         score_gap=_score_gap(top_candidates),
         reason=reason,
         top_candidates=top_candidates,
->>>>>>> 0bed516 (Performed: EDA on data)
     )
 
 
@@ -561,8 +476,6 @@ def match_rows(
     if not source_records:
         return results
 
-<<<<<<< HEAD
-=======
     candidate_index = build_proxy_candidate_index(proxy_records)
     thresholds = _load_thresholds()
     direct_accept_threshold = thresholds.get(
@@ -574,20 +487,11 @@ def match_rows(
         thresholds.get("auto_accept", _DEFAULT_FAMILY_ACCEPT_THRESHOLD),
     )
 
->>>>>>> 0bed516 (Performed: EDA on data)
     for source_row in source_records:
         exact_proxies = exact_match(source_row, proxy_records)
         if exact_proxies:
             exact_candidates = _build_exact_match_candidates(source_row, exact_proxies)
             results.append(
-<<<<<<< HEAD
-                MatchResult(
-                    row_id=source_row.row_id,
-                    status="matched",
-                    selected_proxy=exact_candidates[0].proxy_id,
-                    confidence=1.0,
-                    reason="Exact canonical description match.",
-=======
                 _build_stage_result(
                     source_row,
                     status="matched",
@@ -595,18 +499,11 @@ def match_rows(
                     selected_proxy=exact_candidates[0].proxy_id,
                     confidence=1.0,
                     reason="exact_match",
->>>>>>> 0bed516 (Performed: EDA on data)
                     top_candidates=exact_candidates,
                 )
             )
             continue
 
-<<<<<<< HEAD
-        clustered_proxies = cluster_filter(source_row, proxy_records)
-        scored_candidates = [compute_score(source_row, proxy) for proxy in clustered_proxies]
-        ranked_candidates = rank_candidates(scored_candidates)
-        results.append(_build_match_result(source_row, ranked_candidates))
-=======
         direct_proxies = cluster_filter(source_row, proxy_records)
         direct_candidates = _score_proxies(source_row, direct_proxies)
         if direct_candidates and direct_candidates[0].score >= direct_accept_threshold:
@@ -667,7 +564,6 @@ def match_rows(
                 top_candidates=family_candidates,
             )
         )
->>>>>>> 0bed516 (Performed: EDA on data)
 
     return results
 

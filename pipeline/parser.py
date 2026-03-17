@@ -15,8 +15,6 @@ from utils.decorators import log_step, time_execution
 _CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "normalization_rules.json"
 _PACK_SIZE_PATTERN = re.compile(r"\b(\d+)\s*(PK|PP|PPK)\b")
 _FEATURE_STOPWORDS = {"PK", "PP", "PPK", "SOCK", "SOCKS"}
-<<<<<<< HEAD
-=======
 _PACK_TOKEN_PATTERN = re.compile(r"^\d+(?:PK|PP|PPK)$")
 _TECHNICAL_TOKEN_PATTERNS = (
     re.compile(r"^\d+(?:\.\d+)?$"),
@@ -25,7 +23,6 @@ _TECHNICAL_TOKEN_PATTERNS = (
     re.compile(r"^\d+(?:\.\d+)?\"?[A-Z]{1,4}$"),
     re.compile(r"^[A-Z]{1,5}\d+[A-Z0-9\"./-]*$"),
 )
->>>>>>> 0bed516 (Performed: EDA on data)
 _COLORS = (
     "BLACK",
     "BLUE",
@@ -63,8 +60,6 @@ _LENGTH_CATEGORIES = (
     "SNEAKER",
     "LINER",
 )
-<<<<<<< HEAD
-=======
 _NOISE_PHRASES = (
     ("PRIMARK", "COTTON", "PROJECT"),
     ("RECYCLED", "POLYESTER"),
@@ -105,7 +100,6 @@ _STRONG_IDENTITY_PHRASES = (
     ("THERMAL",),
     ("CORE",),
 )
->>>>>>> 0bed516 (Performed: EDA on data)
 
 
 @lru_cache(maxsize=1)
@@ -125,18 +119,12 @@ def _expand_abbreviations(description: str) -> str:
     expanded = description
 
     if not isinstance(replace_map, dict):
-<<<<<<< HEAD
-        return expanded
-=======
         replace_map = {}
->>>>>>> 0bed516 (Performed: EDA on data)
 
     for abbreviation, replacement in replace_map.items():
         pattern = re.compile(rf"\b{re.escape(str(abbreviation).upper())}\b")
         expanded = pattern.sub(str(replacement).upper(), expanded)
 
-<<<<<<< HEAD
-=======
     for abbreviation, replacement in _LENGTH_ABBREVIATION_REPLACE_MAP.items():
         pattern = re.compile(rf"\b{re.escape(abbreviation)}\b")
         expanded = pattern.sub(replacement, expanded)
@@ -144,7 +132,6 @@ def _expand_abbreviations(description: str) -> str:
     for pattern, replacement in _LENGTH_PHRASE_NORMALIZATION_RULES:
         expanded = pattern.sub(replacement, expanded)
 
->>>>>>> 0bed516 (Performed: EDA on data)
     return re.sub(r"\s+", " ", expanded).strip()
 
 
@@ -196,8 +183,6 @@ def _extract_features(
     return features
 
 
-<<<<<<< HEAD
-=======
 def _tokenize(description: str) -> list[str]:
     return [token for token in description.split() if token]
 
@@ -388,7 +373,6 @@ def _build_retrieval_keys(
     return retrieval_keys
 
 
->>>>>>> 0bed516 (Performed: EDA on data)
 def _build_canonical_description(description: str) -> str:
     return description
 
@@ -409,11 +393,6 @@ def parse_description(description: str) -> dict[str, Any]:
         segment=segment,
         length_category=length_category,
     )
-<<<<<<< HEAD
-
-    return {
-        "normalized_description": normalized_text,
-=======
     tokens = _tokenize(expanded_text)
     identity_tokens, variation_tokens, noise_tokens = _classify_tokens(
         tokens=tokens,
@@ -440,22 +419,18 @@ def parse_description(description: str) -> dict[str, Any]:
 
     return {
         "normalized_description": expanded_text,
->>>>>>> 0bed516 (Performed: EDA on data)
         "canonical_description": _build_canonical_description(expanded_text),
         "pack_size": pack_size,
         "color": color,
         "segment": segment,
         "length_category": length_category,
         "features": features,
-<<<<<<< HEAD
-=======
         "tokens": tokens,
         "identity_tokens": identity_tokens,
         "variation_tokens": variation_tokens,
         "noise_tokens": noise_tokens,
         "family_signature": family_signature,
         "retrieval_keys": retrieval_keys,
->>>>>>> 0bed516 (Performed: EDA on data)
     }
 
 
@@ -471,25 +446,19 @@ def parse_rows(rows: list[ParsedSourceRow]) -> list[ParsedSourceRow]:
         parsed_rows.append(
             row.model_copy(
                 update={
-<<<<<<< HEAD
-=======
                     "normalized_description": parsed_description["normalized_description"],
->>>>>>> 0bed516 (Performed: EDA on data)
                     "canonical_description": parsed_description["canonical_description"],
                     "pack_size": parsed_description["pack_size"],
                     "color": parsed_description["color"],
                     "segment": parsed_description["segment"],
                     "length_category": parsed_description["length_category"],
                     "features": parsed_description["features"],
-<<<<<<< HEAD
-=======
                     "tokens": parsed_description["tokens"],
                     "identity_tokens": parsed_description["identity_tokens"],
                     "variation_tokens": parsed_description["variation_tokens"],
                     "noise_tokens": parsed_description["noise_tokens"],
                     "family_signature": parsed_description["family_signature"],
                     "retrieval_keys": parsed_description["retrieval_keys"],
->>>>>>> 0bed516 (Performed: EDA on data)
                 }
             )
         )

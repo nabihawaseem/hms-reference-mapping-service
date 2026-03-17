@@ -51,10 +51,7 @@ _DESCRIPTION_CANDIDATES = (
 _PROG_ID_CANDIDATES = ("PROG_ID", "PROGRAM_ID")
 _NDL_ID_CANDIDATES = ("NDL_ID",)
 _PRODCATG_ID_CANDIDATES = ("PRODCATG_ID", "PROD_CATG_ID", "PRODUCT_CATEGORY_ID")
-<<<<<<< HEAD
-=======
 _PROXY_ITEMS_CACHE: tuple[ProxyItem, ...] | None = None
->>>>>>> 0bed516 (Performed: EDA on data)
 
 
 def _normalize_column_name(column: str) -> str:
@@ -193,8 +190,6 @@ def _build_proxy_item(
         segment=parsed["segment"],
         length_category=parsed["length_category"],
         features=list(parsed["features"]),
-<<<<<<< HEAD
-=======
         normalized_description=parsed["normalized_description"],
         tokens=list(parsed["tokens"]),
         identity_tokens=list(parsed["identity_tokens"]),
@@ -202,19 +197,12 @@ def _build_proxy_item(
         noise_tokens=list(parsed["noise_tokens"]),
         family_signature=parsed["family_signature"],
         retrieval_keys=list(parsed["retrieval_keys"]),
->>>>>>> 0bed516 (Performed: EDA on data)
         prog_id=_to_optional_int(_first_value([master_row], prog_id_column)),
         ndl_id=_to_optional_int(_first_value([master_row], ndl_id_column)),
         prodcatg_id=_to_optional_int(_first_value([master_row], prodcatg_id_column)),
     )
 
 
-<<<<<<< HEAD
-@time_execution
-@log_step
-def load_proxy_items() -> list[ProxyItem]:
-    """Load proxy items from Oracle master/detail tables and parse their descriptions."""
-=======
 def _clone_proxy_items(items: tuple[ProxyItem, ...]) -> list[ProxyItem]:
     return [item.model_copy(deep=True) for item in items]
 
@@ -234,7 +222,6 @@ def load_proxy_items(force_refresh: bool = False) -> list[ProxyItem]:
         logger.debug("Using cached proxy items (%d rows).", len(_PROXY_ITEMS_CACHE))
         return _clone_proxy_items(_PROXY_ITEMS_CACHE)
 
->>>>>>> 0bed516 (Performed: EDA on data)
     connection = get_connection()
     if connection is None:
         logger.warning("Oracle connection not configured; returning no proxy items.")
@@ -326,14 +313,6 @@ def load_proxy_items(force_refresh: bool = False) -> list[ProxyItem]:
         if proxy_item is not None:
             proxy_items.append(proxy_item)
 
-<<<<<<< HEAD
-    return proxy_items
-
-
-def load_proxy_records() -> list[ProxyItem]:
-    """Compatibility alias for older placeholder pipeline code."""
-    return load_proxy_items()
-=======
     _PROXY_ITEMS_CACHE = tuple(item.model_copy(deep=True) for item in proxy_items)
     return proxy_items
 
@@ -341,4 +320,3 @@ def load_proxy_records() -> list[ProxyItem]:
 def load_proxy_records(force_refresh: bool = False) -> list[ProxyItem]:
     """Compatibility alias for older placeholder pipeline code."""
     return load_proxy_items(force_refresh=force_refresh)
->>>>>>> 0bed516 (Performed: EDA on data)
