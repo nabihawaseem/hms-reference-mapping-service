@@ -78,7 +78,7 @@ def run(file_path: str | Path | None = None) -> PipelineRunResult:
         current_stage = "match_rows"
         match_results = match_rows(source_rows, proxy_items)
         current_stage = "handle_exception_rows"
-        exception_rows = handle_exception_rows(source_rows, match_results)
+        exception_rows = handle_exception_rows(source_rows, match_results, proxy_items)
         current_stage = "build_ro_payloads"
         ro_payloads = build_ro_payloads(source_rows, match_results, proxy_items)
     except Exception as exc:

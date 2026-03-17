@@ -16,8 +16,10 @@ class MatchCandidate(BaseModel):
 class MatchResult(BaseModel):
     row_id: str
     status: str
+    decision_stage: str = "unknown"
     selected_proxy: int | None = None
     confidence: float
+    score_gap: float | None = None
     reason: str
     top_candidates: list[MatchCandidate] = Field(default_factory=list)
 

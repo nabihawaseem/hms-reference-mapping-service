@@ -4,5 +4,9 @@
   "segment": 20,
   "feature": 10,
   "color": 5,
-  "token_overlap": 2
+  "token_overlap": 2,
+  "proxy_only_audience_penalty": 8,
+  "proxy_only_merchandising_penalty": 6,
+  "proxy_only_refinement_penalty": 4,
+  "proxy_only_penalty_cap": 18
 }

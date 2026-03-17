@@ -13,3 +13,10 @@ class ParsedSourceRow(BaseModel):
     segment: str | None = None
     length_category: str | None = None
     features: list[str] = Field(default_factory=list)
+    normalized_description: str | None = None
+    tokens: list[str] = Field(default_factory=list)
+    identity_tokens: list[str] = Field(default_factory=list)
+    variation_tokens: list[str] = Field(default_factory=list)
+    noise_tokens: list[str] = Field(default_factory=list)
+    family_signature: str | None = None
+    retrieval_keys: list[str] = Field(default_factory=list)
