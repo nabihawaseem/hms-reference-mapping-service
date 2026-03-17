@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 class ParsedSourceRow(BaseModel):
     row_id: str
+    dept_id: str | None = None
     raw_description: str
     canonical_description: str
     pack_size: str | None = None

@@ -2,7 +2,9 @@
   "trim_whitespace": true,
   "uppercase_text": true,
   "replace_map": {
+    "AS": "ANKLE",
     "TL": "TRAINER LINER",
+    "QTR": "QUARTER",
     "LOWCUT": "LOW CUT",
     "PPK": "PK"
   }

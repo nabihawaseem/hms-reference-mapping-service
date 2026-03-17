@@ -9,12 +9,12 @@ from typing import Any
 import pandas as pd
 
 from models.source_models import ParsedSourceRow
-from pipeline.ingest import prepare_source_rows
+from pipeline.ingest import filter_style_rows, prepare_source_rows
 from utils.decorators import log_step, time_execution
 
 _CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "normalization_rules.json"
-_PACK_SIZE_PATTERN = re.compile(r"\b(\d+)\s*PK\b")
-_FEATURE_STOPWORDS = {"PK"}
+_PACK_SIZE_PATTERN = re.compile(r"\b(\d+)\s*(PK|PP|PPK)\b")
+_FEATURE_STOPWORDS = {"PK", "PP", "PPK", "SOCK", "SOCKS"}
 _COLORS = (
     "BLACK",
     "BLUE",
@@ -31,20 +31,25 @@ _COLORS = (
     "YELLOW",
 )
 _SEGMENTS = (
-    "ATHLETIC",
-    "CASUAL",
-    "DRESS",
-    "EVERYDAY",
-    "FORMAL",
-    "SPORT",
+    "BABY",
+    "KIDS",
+    "BOYS",
+    "GIRLS",
+    "LADIES",
+    "WOMEN",
+    "MENS",
+    "MEN",
 )
 _LENGTH_CATEGORIES = (
     "TRAINER LINER",
+    "TRAINER",
     "LOW CUT",
     "NO SHOW",
     "KNEE HIGH",
     "CREW",
     "ANKLE",
+    "QUARTER",
+    "SNEAKER",
     "LINER",
 )
 
@@ -182,4 +187,4 @@ def parse_rows(rows: list[ParsedSourceRow]) -> list[ParsedSourceRow]:
 
 def parse_source_records(frame: pd.DataFrame) -> list[ParsedSourceRow]:
     """Convert a dataframe into normalized parsed source rows."""
-    return parse_rows(prepare_source_rows(frame))
+    return parse_rows(prepare_source_rows(filter_style_rows(frame)))
