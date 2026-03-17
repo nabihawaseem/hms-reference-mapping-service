@@ -1,0 +1,311 @@
+1. Implementation Strategy
+
+You are not building the final system yet.
+
+You are building a working skeleton pipeline that can later be improved when EDA findings arrive.
+
+So we follow this principle:
+
+build pipeline structure
+→ plug simple rules
+→ replace rules later with EDA-driven logic
+2. Minimal Codebase (Final Decision)
+proxy_mapping_project/
+
+app/
+    streamlit_app.py
+
+pipeline/
+    ingest.py
+    parser.py
+    proxy_loader.py
+    matcher.py
+    llm_rerank.py
+    exception_handler.py
+    ro_builder.py
+
+models/
+    source_models.py
+    proxy_models.py
+    match_models.py
+
+config/
+    normalization_rules.json
+    scoring_rules.json
+    thresholds.json
+
+db/
+    oracle_connection.py
+
+utils/
+    decorators.py
+    logger.py
+
+run_pipeline.py
+3. Key Architecture Rules
+
+These must be enforced.
+
+Rule 1
+
+Pipeline modules never depend on Streamlit.
+
+Frontend calls pipeline.
+
+Rule 2
+
+All structured data must use Pydantic models.
+
+Never pass raw dictionaries.
+
+Rule 3
+
+Logging + timing decorators must wrap pipeline stages.
+
+Example decorator usage:
+
+@log_step
+@time_execution
+def parse_rows():
+Rule 4
+
+Pipeline always processes dataframes → Pydantic models → results
+
+4. Core Pipeline Flow
+input file
+↓
+ingest
+↓
+parse descriptions
+↓
+load proxy data
+↓
+exact match
+↓
+cluster match
+↓
+keyword scoring
+↓
+LLM rerank (optional)
+↓
+exception rows
+↓
+RO payload builder
+5. Pydantic Models (Required)
+Source Row
+row_id
+raw_description
+canonical_description
+
+pack_size
+color
+segment
+length_category
+features
+Proxy Item
+proxy_id
+proxy_code
+description
+
+pack_size
+color
+segment
+length_category
+features
+
+prog_id
+ndl_id
+prodcatg_id
+Match Candidate
+row_id
+proxy_id
+score
+rank
+matched_attributes
+missing_attributes
+conflicting_attributes
+Match Result
+row_id
+status
+selected_proxy
+confidence
+reason
+top_candidates
+6. Decorators
+
+You must implement decorators for:
+
+Step logging
+@log_step
+
+Print:
+
+Starting step: parse_rows
+Completed step: parse_rows
+Execution timing
+@time_execution
+
+Output example:
+
+parse_rows completed in 0.42s
+Data validation decorator
+
+Optional but useful.
+
+@validate_output(ModelClass)
+
+Ensures function output matches Pydantic schema.
+
+7. Matching Algorithm (Initial Version)
+
+You asked for algorithm guidance.
+
+Here is the initial deterministic algorithm.
+
+Step 1 Exact Match
+if canonical_source == canonical_proxy
+    confidence = 1.0
+Step 2 Cluster Filter
+
+Filter proxies by:
+
+pack_size
+segment
+length_category
+
+This reduces search space.
+
+Step 3 Keyword Score
+
+Token overlap scoring.
+
+Example weights:
+
+pack_size match = +30
+length match = +25
+segment match = +20
+feature match = +10
+color match = +5
+token overlap = +2 per token
+
+Penalty:
+
+missing attribute = -10
+conflict attribute = -25
+Step 4 Rank Candidates
+
+Sort by score.
+
+Return Top 3.
+
+Step 5 Accept Rule
+
+Auto accept if:
+
+top_score >= threshold_accept
+AND
+score_gap >= threshold_gap
+
+Else send to LLM or exception.
+
+8. LLM Rerank
+
+LLM must only choose among top candidates.
+
+Never search database.
+
+Prompt example:
+
+Given a source product description and 3 candidate proxy descriptions,
+choose the best match based on pack size, length, segment, and features.
+
+Do not invent attributes.
+
+Return JSON:
+{
+    "selected_proxy": "...",
+    "confidence": "...",
+    "reason": "..."
+}
+9. Exception Handler
+
+Rows go to exception when:
+
+no candidate
+score too low
+conflicting attributes
+
+Return:
+
+row_id
+description
+top_candidates
+reason
+
+Streamlit UI will display them.
+
+10. RO Payload Builder
+
+Transforms final match into:
+
+ROENTRY_MST payload
+ROENTRY_DTL payload
+ROENTRY_SUB payload
+
+Using:
+
+customer
+program
+proxy
+IL reference
+delivery dates
+11. What EDA Results Will Later Improve
+
+The following parts will be updated later:
+
+normalization_rules.json
+scoring_rules.json
+cluster filters
+token extraction rules
+
+Pipeline structure will remain unchanged.
+
+12. Step-By-Step Development Order
+
+Give this to Codex.
+
+Step 1
+
+Create project structure.
+
+Step 2
+
+Implement Pydantic models.
+
+Step 3
+
+Implement decorators.
+
+Step 4
+
+Implement parser module.
+
+Step 5
+
+Implement proxy loader.
+
+Step 6
+
+Implement matcher.
+
+Step 7
+
+Implement pipeline runner.
+
+Step 8
+
+Add LLM rerank module.
+
+Step 9
+
+Add Streamlit UI.

@@ -1,0 +1,9 @@
+{
+  "trim_whitespace": true,
+  "uppercase_text": true,
+  "replace_map": {
+    "TL": "TRAINER LINER",
+    "LOWCUT": "LOW CUT",
+    "PPK": "PK"
+  }
+}

@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from decimal import Decimal
+from typing import Any
+
+from db.oracle_connection import get_connection
+from models.proxy_models import ProxyItem
+from pipeline.parser import parse_description
+from utils.decorators import log_step, time_execution
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+_MASTER_TABLE = "SMPL.FR_PXITEM_MST"
+_DETAIL_TABLE = "SMPL.FR_PXITEM_DTL"
+
+_JOIN_KEY_CANDIDATES = (
+    ("TRANMST_PK", "TRANMST_PK"),
+    ("TRANMST_PK", "TRANMST_FK"),
+    ("TRANMST_PK", "MST_TRANMST_PK"),
+    ("PXITEM_ID", "PXITEM_ID"),
+    ("FR_PXITEM_ID", "FR_PXITEM_ID"),
+    ("PROXY_ID", "PROXY_ID"),
+    ("ITEM_ID", "ITEM_ID"),
+)
+_PROXY_ID_CANDIDATES = (
+    "TRANMST_PK",
+    "PXITEM_ID",
+    "FR_PXITEM_ID",
+    "PROXY_ID",
+    "ITEM_ID",
+    "ID",
+)
+_PROXY_CODE_CANDIDATES = (
+    "PXITEM_CD",
+    "PXITEM_CODE",
+    "PROXY_CODE",
+    "ITEM_CD",
+    "ITEM_CODE",
+    "CODE",
+)
+_DESCRIPTION_CANDIDATES = (
+    "PXITEM_DESC",
+    "DESCRIPTION",
+    "ITEM_DESC",
+    "PROXY_DESC",
+    "DESCR",
+    "DESC_TXT",
+)
+_PROG_ID_CANDIDATES = ("PROG_ID", "PROGRAM_ID")
+_NDL_ID_CANDIDATES = ("NDL_ID",)
+_PRODCATG_ID_CANDIDATES = ("PRODCATG_ID", "PROD_CATG_ID", "PRODUCT_CATEGORY_ID")
+
+
+def _normalize_column_name(column: str) -> str:
+    return str(column).strip().upper()
+
+
+def _pick_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:
+    normalized_columns = {_normalize_column_name(column): column for column in columns}
+    for candidate in candidates:
+        normalized_candidate = _normalize_column_name(candidate)
+        if normalized_candidate in normalized_columns:
+            return normalized_columns[normalized_candidate]
+    return None
+
+
+def _unique_columns(columns: list[str | None]) -> list[str]:
+    ordered_columns: list[str] = []
+    for column in columns:
+        if column and column not in ordered_columns:
+            ordered_columns.append(column)
+    return ordered_columns
+
+
+def _describe_table(connection: Any, table_name: str) -> list[str]:
+    cursor = connection.cursor()
+    try:
+        cursor.execute(f"SELECT * FROM {table_name} WHERE 1 = 0")
+        return [_normalize_column_name(item[0]) for item in cursor.description or []]
+    finally:
+        cursor.close()
+
+
+def _fetch_rows(connection: Any, table_name: str, columns: list[str]) -> list[dict[str, Any]]:
+    if not columns:
+        return []
+
+    select_list = ", ".join(columns)
+    cursor = connection.cursor()
+    try:
+        cursor.execute(f"SELECT {select_list} FROM {table_name}")
+        column_names = [_normalize_column_name(item[0]) for item in cursor.description or []]
+        return [dict(zip(column_names, row)) for row in cursor.fetchall()]
+    finally:
+        cursor.close()
+
+
+def _resolve_join_keys(
+    master_columns: list[str],
+    detail_columns: list[str],
+) -> tuple[str, str] | None:
+    master_column_set = {_normalize_column_name(column) for column in master_columns}
+    detail_column_set = {_normalize_column_name(column) for column in detail_columns}
+    for master_key, detail_key in _JOIN_KEY_CANDIDATES:
+        normalized_master_key = _normalize_column_name(master_key)
+        normalized_detail_key = _normalize_column_name(detail_key)
+        if normalized_master_key in master_column_set and normalized_detail_key in detail_column_set:
+            return normalized_master_key, normalized_detail_key
+    return None
+
+
+def _build_detail_lookup(
+    detail_rows: list[dict[str, Any]],
+    detail_join_key: str | None,
+) -> dict[str, list[dict[str, Any]]]:
+    lookup: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    if detail_join_key is None:
+        return lookup
+
+    for row in detail_rows:
+        key_value = row.get(detail_join_key)
+        if key_value is None:
+            continue
+        lookup[str(key_value)].append(row)
+
+    return lookup
+
+
+def _first_value(rows: list[dict[str, Any]], column: str | None) -> Any:
+    if column is None:
+        return None
+
+    for row in rows:
+        value = row.get(column)
+        if value is None:
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue
+        return value
+
+    return None
+
+
+def _to_optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return int(value)
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    return int(value)
+
+
+def _build_proxy_item(
+    master_row: dict[str, Any],
+    detail_rows: list[dict[str, Any]],
+    proxy_id_column: str,
+    proxy_code_column: str | None,
+    description_column_master: str | None,
+    description_column_detail: str | None,
+    prog_id_column: str | None,
+    ndl_id_column: str | None,
+    prodcatg_id_column: str | None,
+) -> ProxyItem | None:
+    description_value = _first_value(detail_rows, description_column_detail)
+    if description_value is None:
+        description_value = _first_value([master_row], description_column_master)
+    if description_value is None:
+        return None
+
+    proxy_id = _to_optional_int(master_row.get(proxy_id_column))
+    if proxy_id is None:
+        return None
+
+    parsed = parse_description(str(description_value))
+    proxy_code_value = _first_value([master_row], proxy_code_column)
+
+    return ProxyItem(
+        proxy_id=proxy_id,
+        proxy_code=str(proxy_code_value or proxy_id),
+        description=str(parsed["normalized_description"]),
+        canonical_description=str(parsed["canonical_description"]),
+        pack_size=parsed["pack_size"],
+        color=parsed["color"],
+        segment=parsed["segment"],
+        length_category=parsed["length_category"],
+        features=list(parsed["features"]),
+        prog_id=_to_optional_int(_first_value([master_row], prog_id_column)),
+        ndl_id=_to_optional_int(_first_value([master_row], ndl_id_column)),
+        prodcatg_id=_to_optional_int(_first_value([master_row], prodcatg_id_column)),
+    )
+
+
+@time_execution
+@log_step
+def load_proxy_items() -> list[ProxyItem]:
+    """Load proxy items from Oracle master/detail tables and parse their descriptions."""
+    connection = get_connection()
+    if connection is None:
+        logger.warning("Oracle connection not configured; returning no proxy items.")
+        return []
+
+    try:
+        master_columns = _describe_table(connection, _MASTER_TABLE)
+        try:
+            detail_columns = _describe_table(connection, _DETAIL_TABLE)
+        except Exception as exc:
+            logger.warning(
+                "Unable to describe detail table %s. Continuing with master only. Details: %s",
+                _DETAIL_TABLE,
+                exc,
+            )
+            detail_columns = []
+
+        proxy_id_column = _pick_column(master_columns, _PROXY_ID_CANDIDATES)
+        if proxy_id_column is None:
+            raise ValueError(
+                f"Unable to identify proxy ID column in {_MASTER_TABLE}. "
+                f"Detected columns: {master_columns}"
+            )
+
+        join_keys = _resolve_join_keys(master_columns, detail_columns)
+        master_join_key, detail_join_key = join_keys if join_keys else (None, None)
+        description_column_master = _pick_column(master_columns, _DESCRIPTION_CANDIDATES)
+        description_column_detail = _pick_column(detail_columns, _DESCRIPTION_CANDIDATES)
+        if description_column_master is None and description_column_detail is None:
+            raise ValueError("Unable to identify a proxy description column in master/detail tables.")
+
+        proxy_code_column = _pick_column(master_columns, _PROXY_CODE_CANDIDATES)
+        prog_id_column = _pick_column(master_columns, _PROG_ID_CANDIDATES)
+        ndl_id_column = _pick_column(master_columns, _NDL_ID_CANDIDATES)
+        prodcatg_id_column = _pick_column(master_columns, _PRODCATG_ID_CANDIDATES)
+
+        master_rows = _fetch_rows(
+            connection,
+            _MASTER_TABLE,
+            _unique_columns(
+                [
+                    proxy_id_column,
+                    master_join_key,
+                    proxy_code_column,
+                    description_column_master,
+                    prog_id_column,
+                    ndl_id_column,
+                    prodcatg_id_column,
+                ]
+            ),
+        )
+        if detail_join_key and description_column_detail:
+            try:
+                detail_rows = _fetch_rows(
+                    connection,
+                    _DETAIL_TABLE,
+                    _unique_columns([detail_join_key, description_column_detail]),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Unable to fetch detail rows from %s. Continuing with master only. Details: %s",
+                    _DETAIL_TABLE,
+                    exc,
+                )
+                detail_rows = []
+        else:
+            detail_rows = []
+    finally:
+        connection.close()
+
+    detail_lookup = _build_detail_lookup(detail_rows, detail_join_key)
+    proxy_items: list[ProxyItem] = []
+
+    for master_row in master_rows:
+        detail_matches = []
+        if master_join_key is not None:
+            detail_matches = detail_lookup.get(str(master_row.get(master_join_key)), [])
+        proxy_item = _build_proxy_item(
+            master_row=master_row,
+            detail_rows=detail_matches,
+            proxy_id_column=proxy_id_column,
+            proxy_code_column=proxy_code_column,
+            description_column_master=description_column_master,
+            description_column_detail=description_column_detail,
+            prog_id_column=prog_id_column,
+            ndl_id_column=ndl_id_column,
+            prodcatg_id_column=prodcatg_id_column,
+        )
+        if proxy_item is not None:
+            proxy_items.append(proxy_item)
+
+    return proxy_items
+
+
+def load_proxy_records() -> list[ProxyItem]:
+    """Compatibility alias for older placeholder pipeline code."""
+    return load_proxy_items()

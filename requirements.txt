@@ -1,0 +1,7 @@
+streamlit
+pydantic
+pandas
+python-dotenv
+oracledb
+PyPDF2
+openpyxl

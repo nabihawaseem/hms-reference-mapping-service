@@ -1,0 +1,8 @@
+{
+  "pack_size": 30,
+  "length_category": 25,
+  "segment": 20,
+  "feature": 10,
+  "color": 5,
+  "token_overlap": 2
+}
