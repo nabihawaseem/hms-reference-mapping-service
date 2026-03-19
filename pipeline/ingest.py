@@ -2,17 +2,23 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
-from models.source_models import ParsedSourceRow
+from models.source_models import (
+    ParsedSourceDocument,
+    ParsedSourceRow,
+    PeriodColumnMetadata,
+    SourceDocumentValidation,
+)
+from pipeline.parsing import DynamicPDFTableParser, ParsedPage
 from utils.decorators import log_step, time_execution
 
 _ROW_ID_WIDTH = 4
 _SOURCE_PAGE_INDEX = 1
 _STYLE_DESCRIPTION_HEADER = "STYLE DESCRIPTION"
 _PACK_SIZE_PATTERN = re.compile(r"\b\d+\s*(PK|PP|PPK)\b", re.IGNORECASE)
-_STYLE_ROW_PATTERN = re.compile(r"\b\d+PK\b", re.IGNORECASE)
 _DEPARTMENT_PREFIX_PATTERN = re.compile(r"^(D\d+)\b\s*", re.IGNORECASE)
 _TRAILING_NUMERIC_TOKEN_PATTERN = re.compile(r"^[\d,]+(?:\.\d+)?$")
 _HEADER_PATTERNS = (
@@ -44,8 +50,6 @@ _COLOR_TERMS = (
     "PINK",
     "MULTI",
 )
-_ROW_GROUP_TOLERANCE = 3.0
-_SEGMENT_GAP_THRESHOLD = 18.0
 
 
 def _normalize_description(value: str) -> str:
@@ -57,6 +61,30 @@ def _clean_text(value: str | None) -> str:
     if value is None:
         return ""
     return re.sub(r"\s+", " ", str(value)).strip()
+
+
+def _coerce_optional_int(value: Any) -> int | None:
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    return int(value)
+
+
+def _coerce_optional_float(value: Any) -> float | None:
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    return float(value)
+
+
+def _coerce_dict_of_ints(value: Any) -> dict[str, int]:
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): int(item) for key, item in value.items()}
+
+
+def _coerce_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value]
 
 
 def _strip_trailing_numeric_tokens(value: str) -> str:
@@ -121,239 +149,84 @@ def _is_style_candidate(value: str) -> bool:
     return bool(_PACK_SIZE_PATTERN.search(value))
 
 
-def _build_style_row(dept_value: str | None, style_value: str | None) -> dict[str, str] | None:
-    dept_id, raw_description = _extract_dept_and_style(style_value or "", dept_value)
-    if not dept_id and not raw_description:
-        return None
-    if not _is_style_candidate(raw_description):
-        return None
-
-    return {
-        "dept_id": dept_id or "",
-        "raw_description": raw_description,
-    }
-
-
-def _extract_style_rows_with_tables(page: object) -> list[dict[str, str]]:
-    extracted_rows: list[dict[str, str]] = []
-
-    for table in page.extract_tables() or []:
-        if not table:
-            continue
-
-        dept_column_index: int | None = None
-        style_column_index: int | None = None
-
-        for row in table:
-            cleaned_row = [_clean_text(cell) for cell in row]
-            if dept_column_index is None or style_column_index is None:
-                if any("DEPT" in cell.upper() for cell in cleaned_row) and any(
-                    _STYLE_DESCRIPTION_HEADER in cell.upper() for cell in cleaned_row
-                ):
-                    for column_index, cell in enumerate(cleaned_row):
-                        upper_cell = cell.upper()
-                        if "DEPT" in upper_cell:
-                            dept_column_index = column_index
-                        if _STYLE_DESCRIPTION_HEADER in upper_cell:
-                            style_column_index = column_index
-                    continue
-
-            if dept_column_index is not None and style_column_index is not None:
-                if max(dept_column_index, style_column_index) >= len(cleaned_row):
-                    continue
-                style_row = _build_style_row(
-                    cleaned_row[dept_column_index],
-                    cleaned_row[style_column_index],
-                )
-                if style_row is not None:
-                    extracted_rows.append(style_row)
-                continue
-
-            if len(cleaned_row) >= 2:
-                style_row = _build_style_row(cleaned_row[0], cleaned_row[1])
-                if style_row is not None:
-                    extracted_rows.append(style_row)
-
-    return extracted_rows
-
-
-def _group_page_words(words: list[dict[str, object]]) -> list[list[dict[str, object]]]:
-    sorted_words = sorted(
-        words,
-        key=lambda word: (float(word.get("top", 0.0)), float(word.get("x0", 0.0))),
-    )
-
-    grouped_rows: list[list[dict[str, object]]] = []
-    current_row: list[dict[str, object]] = []
-    current_top: float | None = None
-
-    for word in sorted_words:
-        word_top = float(word.get("top", 0.0))
-        if current_top is None or abs(word_top - current_top) <= _ROW_GROUP_TOLERANCE:
-            current_row.append(word)
-            current_top = word_top if current_top is None else (current_top + word_top) / 2
-            continue
-
-        grouped_rows.append(sorted(current_row, key=lambda item: float(item.get("x0", 0.0))))
-        current_row = [word]
-        current_top = word_top
-
-    if current_row:
-        grouped_rows.append(sorted(current_row, key=lambda item: float(item.get("x0", 0.0))))
-
-    return grouped_rows
-
-
-def _split_row_segments(row_words: list[dict[str, object]]) -> list[str]:
-    if not row_words:
-        return []
-
-    segments: list[list[dict[str, object]]] = [[row_words[0]]]
-    previous_x1 = float(row_words[0].get("x1", row_words[0].get("x0", 0.0)))
-
-    for word in row_words[1:]:
-        current_x0 = float(word.get("x0", 0.0))
-        gap = current_x0 - previous_x1
-        if gap > _SEGMENT_GAP_THRESHOLD:
-            segments.append([word])
-        else:
-            segments[-1].append(word)
-        previous_x1 = float(word.get("x1", current_x0))
-
-    return [
-        " ".join(_clean_text(word.get("text")) for word in segment).strip()
-        for segment in segments
-        if segment
-    ]
-
-
-def _extract_style_rows_with_words(page: object) -> list[dict[str, str]]:
-    words = page.extract_words(
-        keep_blank_chars=False,
-        use_text_flow=True,
-        x_tolerance=2,
-        y_tolerance=2,
-    )
-    if not words:
-        return []
-
-    grouped_rows = _group_page_words(words)
-    extracted_rows: list[dict[str, str]] = []
-
-    for row_words in grouped_rows:
-        row_text = " ".join(_clean_text(word.get("text")) for word in row_words).strip()
-        if _is_header_or_metadata(row_text):
-            continue
-
-        row_segments = _split_row_segments(row_words)
-        if len(row_segments) >= 2 and re.fullmatch(r"D\d+", row_segments[0], re.IGNORECASE):
-            style_row = _build_style_row(row_segments[0], row_segments[1])
-            if style_row is not None:
-                extracted_rows.append(style_row)
-                continue
-
-        style_row = _build_style_row(None, row_text)
-        if style_row is not None:
-            extracted_rows.append(style_row)
-
-    return extracted_rows
-
-
-def _extract_style_rows_with_pdfplumber(file_path: Path) -> list[dict[str, str]]:
-    import pdfplumber
-
-    with pdfplumber.open(file_path) as pdf:
-        if len(pdf.pages) <= _SOURCE_PAGE_INDEX:
-            raise ValueError(
-                f"PDF does not contain page {_SOURCE_PAGE_INDEX + 1} for style extraction."
+def _to_document_model(parsed_page: ParsedPage) -> ParsedSourceDocument:
+    return ParsedSourceDocument(
+        page_number=parsed_page.page_number,
+        period_columns=[
+            PeriodColumnMetadata(
+                name=column.name,
+                x_center=column.x_center,
+                x_left=column.x_left,
+                x_right=column.x_right,
+                start_date=column.start_date,
+                end_date=column.end_date,
             )
-
-        page = pdf.pages[_SOURCE_PAGE_INDEX]
-        table_rows = _extract_style_rows_with_tables(page)
-        if table_rows:
-            return table_rows
-
-        word_rows = _extract_style_rows_with_words(page)
-        if word_rows:
-            return word_rows
-
-        page_text = page.extract_text() or ""
-        return _extract_style_rows_with_text(page_text)
-
-
-def _extract_style_rows_with_text(page_text: str) -> list[dict[str, str]]:
-    extracted_rows: list[dict[str, str]] = []
-
-    for raw_line in page_text.splitlines():
-        cleaned_line = _clean_text(raw_line)
-        if _is_header_or_metadata(cleaned_line):
-            continue
-
-        style_row = _build_style_row(None, cleaned_line)
-        if style_row is not None:
-            extracted_rows.append(style_row)
-
-    return extracted_rows
-
-
-def _extract_style_rows_with_pypdf2(file_path: Path) -> list[dict[str, str]]:
-    from PyPDF2 import PdfReader
-
-    reader = PdfReader(str(file_path))
-    if len(reader.pages) <= _SOURCE_PAGE_INDEX:
-        raise ValueError(
-            f"PDF does not contain page {_SOURCE_PAGE_INDEX + 1} for style extraction."
-        )
-
-    page_text = reader.pages[_SOURCE_PAGE_INDEX].extract_text() or ""
-    return _extract_style_rows_with_text(page_text)
-
-
-def _extract_pdf_rows(file_path: Path) -> list[dict[str, str]]:
-    """Extract dept and style-description rows from page 2 of the PDF."""
-    extraction_errors: list[str] = []
-
-    for extractor in (
-        _extract_style_rows_with_pdfplumber,
-        _extract_style_rows_with_pypdf2,
-    ):
-        try:
-            rows = extractor(file_path)
-            if rows:
-                return rows
-            extraction_errors.append(f"{extractor.__name__} returned 0 rows")
-        except ImportError as exc:
-            extraction_errors.append(str(exc))
-        except Exception as exc:
-            extraction_errors.append(str(exc))
-
-    raise ValueError(
-        "Unable to extract dept/style rows from page 2 of the PDF. "
-        f"Details: {extraction_errors}"
+            for column in parsed_page.period_columns
+        ],
+        total_column=PeriodColumnMetadata(
+            name=parsed_page.total_column.name,
+            x_center=parsed_page.total_column.x_center,
+            x_left=parsed_page.total_column.x_left,
+            x_right=parsed_page.total_column.x_right,
+            start_date=parsed_page.total_column.start_date,
+            end_date=parsed_page.total_column.end_date,
+        ),
+        grand_total=dict(parsed_page.grand_total or {}),
+        document_validation=SourceDocumentValidation(
+            computed_totals=dict(parsed_page.document_validation.computed_totals),
+            expected_totals=dict(parsed_page.document_validation.expected_totals),
+            validation_flags=list(parsed_page.document_validation.validation_flags),
+        ),
     )
+
+
+def _parse_pdf_page(file_path: Path) -> ParsedPage:
+    parser = DynamicPDFTableParser()
+    return parser.parse_pdf(file_path, page_number=_SOURCE_PAGE_INDEX)
 
 
 def load_pdf(file_path: str | Path) -> pd.DataFrame:
-    """Read a PDF and return dept/style-description rows from page 2 only."""
+    """Read page 2 of a PDF through the dynamic layout parser."""
     source_path = Path(file_path)
     if not source_path.exists():
         raise FileNotFoundError(f"PDF not found: {source_path}")
 
-    extracted_rows = _extract_pdf_rows(source_path)
+    parsed_page = _parse_pdf_page(source_path)
     rows = [
         {
             "row_id": f"row-{index:0{_ROW_ID_WIDTH}d}",
-            "dept_id": row["dept_id"],
-            "raw_description": row["raw_description"],
+            "dept_id": row.dept_id or "",
+            "raw_description": row.style_description,
+            "period_amounts": dict(row.amounts),
+            "row_total": row.row_total,
+            "source_y": row.source_y,
+            "source_top": row.source_top,
+            "source_bottom": row.source_bottom,
+            "validation_flags": list(row.validation_flags),
         }
-        for index, row in enumerate(extracted_rows, start=1)
+        for index, row in enumerate(parsed_page.rows, start=1)
     ]
 
-    return pd.DataFrame(rows, columns=["row_id", "dept_id", "raw_description"])
+    frame = pd.DataFrame(
+        rows,
+        columns=[
+            "row_id",
+            "dept_id",
+            "raw_description",
+            "period_amounts",
+            "row_total",
+            "source_y",
+            "source_top",
+            "source_bottom",
+            "validation_flags",
+        ],
+    )
+    frame.attrs["source_document"] = _to_document_model(parsed_page)
+    return frame
 
 
 def filter_style_rows(df: pd.DataFrame) -> pd.DataFrame:
-    """Keep only dept/style rows and remove metadata before parsing."""
+    """Keep only style rows while preserving layout parser metadata columns."""
     required_columns = {"row_id", "raw_description"}
     missing_columns = required_columns.difference(df.columns)
     if missing_columns:
@@ -361,14 +234,19 @@ def filter_style_rows(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"Dataframe is missing required columns: {missing_list}")
 
     filtered_frame = df.copy()
+    filtered_frame.attrs = dict(df.attrs)
     if "dept_id" not in filtered_frame.columns:
         filtered_frame["dept_id"] = ""
 
-    filtered_frame = filtered_frame.loc[:, ["row_id", "dept_id", "raw_description"]].copy()
+    extra_columns = [
+        column
+        for column in filtered_frame.columns
+        if column not in {"row_id", "dept_id", "raw_description"}
+    ]
     filtered_frame["dept_id"] = filtered_frame["dept_id"].map(_clean_text).str.upper()
     filtered_frame["raw_description"] = filtered_frame["raw_description"].map(_clean_text)
 
-    cleaned_rows: list[dict[str, str]] = []
+    cleaned_rows: list[dict[str, Any]] = []
     for record in filtered_frame.to_dict(orient="records"):
         if _is_header_or_metadata(record["raw_description"]):
             continue
@@ -380,15 +258,21 @@ def filter_style_rows(df: pd.DataFrame) -> pd.DataFrame:
         if not _is_style_candidate(raw_description):
             continue
 
-        cleaned_rows.append(
-            {
-                "row_id": str(record["row_id"]).strip(),
-                "dept_id": dept_id or "",
-                "raw_description": raw_description,
-            }
-        )
+        cleaned_record = {
+            "row_id": str(record["row_id"]).strip(),
+            "dept_id": dept_id or "",
+            "raw_description": raw_description,
+        }
+        for column in extra_columns:
+            cleaned_record[column] = record.get(column)
+        cleaned_rows.append(cleaned_record)
 
-    return pd.DataFrame(cleaned_rows, columns=["row_id", "dept_id", "raw_description"])
+    result = pd.DataFrame(
+        cleaned_rows,
+        columns=["row_id", "dept_id", "raw_description", *extra_columns],
+    )
+    result.attrs = dict(df.attrs)
+    return result
 
 
 def prepare_source_rows(df: pd.DataFrame) -> list[ParsedSourceRow]:
@@ -413,6 +297,12 @@ def prepare_source_rows(df: pd.DataFrame) -> list[ParsedSourceRow]:
                 dept_id=dept_id,
                 raw_description=raw_description,
                 canonical_description=_normalize_description(raw_description),
+                period_amounts=_coerce_dict_of_ints(record.get("period_amounts")),
+                row_total=_coerce_optional_int(record.get("row_total")),
+                source_y=_coerce_optional_float(record.get("source_y")),
+                source_top=_coerce_optional_float(record.get("source_top")),
+                source_bottom=_coerce_optional_float(record.get("source_bottom")),
+                validation_flags=_coerce_string_list(record.get("validation_flags")),
             )
         )
 
@@ -422,7 +312,7 @@ def prepare_source_rows(df: pd.DataFrame) -> list[ParsedSourceRow]:
 @time_execution
 @log_step
 def ingest_source_data(file_path: str | None = None) -> pd.DataFrame:
-    """Return placeholder data or load dept/style rows from page 2 of a PDF."""
+    """Return placeholder data or load structured style rows from page 2 of a PDF."""
     if file_path:
         return load_pdf(file_path)
 
@@ -432,7 +322,23 @@ def ingest_source_data(file_path: str | None = None) -> pd.DataFrame:
                 "row_id": "row-0001",
                 "dept_id": "D15",
                 "raw_description": "BS 5PK WHITE SPORT TERRY TL",
+                "period_amounts": {},
+                "row_total": None,
+                "source_y": None,
+                "source_top": None,
+                "source_bottom": None,
+                "validation_flags": [],
             }
         ],
-        columns=["row_id", "dept_id", "raw_description"],
+        columns=[
+            "row_id",
+            "dept_id",
+            "raw_description",
+            "period_amounts",
+            "row_total",
+            "source_y",
+            "source_top",
+            "source_bottom",
+            "validation_flags",
+        ],
     )

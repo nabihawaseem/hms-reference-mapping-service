@@ -15,7 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from models.match_models import MatchCandidate, MatchResult, ReviewedMatch  # noqa: E402
 from models.proxy_models import ProxyItem  # noqa: E402
 from pipeline.ro_builder import build_ro_payload, export_ro_payload  # noqa: E402
-from run_pipeline import PipelineRunResult, run  # noqa: E402
+from run_pipeline import PipelineRunResult, run, run_parse_only  # noqa: E402
 
 _SESSION_RESULT_KEY = "pipeline_result"
 _SESSION_FILENAME_KEY = "uploaded_filename"
@@ -131,6 +131,8 @@ def _render_pipeline_status(result: PipelineRunResult) -> None:
     if result.errors:
         st.error("Pipeline completed with errors.")
         st.json([error.model_dump(mode="json") for error in result.errors])
+    elif result.run_mode == "parse_only":
+        st.success("Parsing completed successfully.")
     else:
         st.success("Pipeline executed successfully.")
 
@@ -222,20 +224,42 @@ def _run_pipeline_from_upload(uploaded_file: st.runtime.uploaded_file_manager.Up
             temp_path.unlink()
 
 
+def _run_parse_only_from_upload(uploaded_file: st.runtime.uploaded_file_manager.UploadedFile) -> None:
+    suffix = Path(uploaded_file.name).suffix or ".pdf"
+    temp_path: Path | None = None
+
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+            temp_file.write(uploaded_file.getbuffer())
+            temp_path = Path(temp_file.name)
+
+        result = run_parse_only(temp_path)
+        _set_pipeline_result(result, uploaded_file.name)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
+
+
 def _render_upload_page() -> None:
     st.subheader("Upload Page")
-    st.write("Upload a PDF and execute the proxy mapping pipeline.")
+    st.write("Upload a PDF, inspect the parsed rows first, or run the full mapping pipeline.")
 
     uploaded_file = st.file_uploader("Upload PDF", type=["pdf"])
-    run_clicked = st.button("Run Pipeline", type="primary", width="stretch")
+    button_columns = st.columns(2)
+    parse_only_clicked = button_columns[0].button("Parse Only", type="primary", width="stretch")
+    run_clicked = button_columns[1].button("Run Full Pipeline", width="stretch")
 
-    if run_clicked:
+    if parse_only_clicked or run_clicked:
         if uploaded_file is None:
             st.warning("Upload a PDF before running the pipeline.")
             return
 
-        with st.spinner("Running pipeline..."):
-            _run_pipeline_from_upload(uploaded_file)
+        if parse_only_clicked:
+            with st.spinner("Parsing uploaded PDF..."):
+                _run_parse_only_from_upload(uploaded_file)
+        else:
+            with st.spinner("Running pipeline..."):
+                _run_pipeline_from_upload(uploaded_file)
 
     result = _get_pipeline_result()
     if result is None:
@@ -246,6 +270,10 @@ def _render_upload_page() -> None:
     filename = st.session_state.get(_SESSION_FILENAME_KEY)
     if filename:
         st.caption(f"Latest upload: {filename}")
+    if result.run_mode == "parse_only":
+        st.caption("Latest run mode: parse only")
+    else:
+        st.caption("Latest run mode: full pipeline")
     _summary_metrics(result)
     _render_pipeline_status(result)
 
@@ -268,6 +296,9 @@ def _render_matching_results_page(result: PipelineRunResult | None) -> None:
     st.subheader("Matching Results Page")
     if result is None:
         st.info("Run the pipeline from the Upload Page to view matching results.")
+        return
+    if result.run_mode == "parse_only":
+        st.info("This result was generated with Parse Only. Run the full pipeline to view matching results.")
         return
 
     reviewed_results = _get_reviewed_results()
@@ -292,6 +323,9 @@ def _render_exception_page(result: PipelineRunResult | None) -> None:
     st.subheader("Exception Page")
     if result is None:
         st.info("Run the pipeline from the Upload Page to view exception rows.")
+        return
+    if result.run_mode == "parse_only":
+        st.info("This result was generated with Parse Only. Run the full pipeline to review exceptions.")
         return
 
     reviewed_results = _get_reviewed_results()
@@ -436,6 +470,9 @@ def _render_ro_payload_page(result: PipelineRunResult | None) -> None:
     st.subheader("RO Payload Page")
     if result is None:
         st.info("Run the pipeline from the Upload Page to view payload previews.")
+        return
+    if result.run_mode == "parse_only":
+        st.info("This result was generated with Parse Only. Run the full pipeline to build RO payloads.")
         return
 
     final_matches = _get_final_matches(result)
