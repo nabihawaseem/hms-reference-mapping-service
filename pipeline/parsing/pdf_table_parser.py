@@ -84,6 +84,7 @@ class DynamicPDFTableParser:
             header.total_column,
             grand_total,
         )
+        document_validation.validation_flags.extend(header.validation_flags)
         self.logger.info(
             "Parsed page %s with %s rows and %s document validation flags",
             page_number if page_number is not None else "?",

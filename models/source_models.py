@@ -8,8 +8,23 @@ class PeriodColumnMetadata(BaseModel):
     x_center: float
     x_left: float
     x_right: float
+    raw_start_date: str | None = None
+    raw_end_date: str | None = None
     start_date: str | None = None
     end_date: str | None = None
+    month_name: str | None = None
+    month_number: int | None = None
+
+
+class SourcePeriodAmount(BaseModel):
+    period_id: str
+    raw_start_date: str | None = None
+    raw_end_date: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    month_name: str | None = None
+    month_number: int | None = None
+    amount: int
 
 
 class SourceDocumentValidation(BaseModel):
@@ -39,6 +54,7 @@ class ParsedSourceRow(BaseModel):
     source_top: float | None = None
     source_bottom: float | None = None
     validation_flags: list[str] = Field(default_factory=list)
+    period_amount_records: list[SourcePeriodAmount] = Field(default_factory=list)
     pack_size: str | None = None
     color: str | None = None
     segment: str | None = None

@@ -26,8 +26,12 @@ class Column:
     x_center: float
     x_left: float = 0.0
     x_right: float = 0.0
+    raw_start_date: str | None = None
+    raw_end_date: str | None = None
     start_date: str | None = None
     end_date: str | None = None
+    month_name: str | None = None
+    month_number: int | None = None
 
 
 @dataclass(slots=True)
@@ -51,6 +55,7 @@ class HeaderStructure:
     header_row_top: float
     header_row_bottom: float
     header_row_y: float
+    validation_flags: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

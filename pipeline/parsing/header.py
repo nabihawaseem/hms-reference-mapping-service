@@ -14,6 +14,7 @@ from .constants import (
     PERIOD_TOKEN_RE,
     TOTAL_TOKEN_RE,
 )
+from .date_utils import parse_header_date_token
 from .geometry import avg_y, cluster_rows, looks_like_grand_total
 from .models import Column, HeaderStructure, Word
 
@@ -28,7 +29,11 @@ def detect_header_structure(
     period_columns = infer_period_columns(header_row)
     total_column = infer_total_column(header_row, words)
     assign_column_boundaries(period_columns, total_column)
-    attach_period_dates(words, period_columns, header_row_top=min(word.top for word in header_row))
+    validation_flags = attach_period_dates(
+        words,
+        period_columns,
+        header_row_top=min(word.top for word in header_row),
+    )
 
     header_row_y = avg_y(header_row)
     data_rows = [row for row in clustered_rows if avg_y(row) > header_row_y]
@@ -62,6 +67,7 @@ def detect_header_structure(
         header_row_top=min(word.top for word in header_row),
         header_row_bottom=max(word.bottom for word in header_row),
         header_row_y=header_row_y,
+        validation_flags=validation_flags,
     )
 
 
@@ -130,7 +136,12 @@ def assign_column_boundaries(period_columns: list[Column], total_column: Column)
         column.x_right = (column.x_center + right_edge) / 2
 
 
-def attach_period_dates(words: list[Word], period_columns: list[Column], header_row_top: float) -> None:
+def attach_period_dates(
+    words: list[Word],
+    period_columns: list[Column],
+    header_row_top: float,
+) -> list[str]:
+    validation_flags: list[str] = []
     leftmost_numeric_edge = min(column.x_left for column in period_columns)
     date_band_words = [
         word
@@ -140,7 +151,7 @@ def attach_period_dates(words: list[Word], period_columns: list[Column], header_
         and DATE_WORD_RE.fullmatch(word.text)
     ]
     if not date_band_words:
-        return
+        return ["period_date_band_missing"]
 
     for column in period_columns:
         tokens = [
@@ -149,8 +160,35 @@ def attach_period_dates(words: list[Word], period_columns: list[Column], header_
             if column.x_left <= word.x_center <= column.x_right
         ]
         start_date, end_date = _parse_date_tokens(tokens)
-        column.start_date = start_date
-        column.end_date = end_date
+        column.raw_start_date = start_date
+        column.raw_end_date = end_date
+
+        parsed_start = parse_header_date_token(start_date)
+        parsed_end = parse_header_date_token(end_date)
+
+        if parsed_start is None:
+            column.start_date = start_date
+            if start_date is None:
+                validation_flags.append(f"period_start_date_missing:{column.name}")
+            else:
+                validation_flags.append(f"period_start_date_unparsed:{column.name}:{start_date}")
+            column.month_name = None
+            column.month_number = None
+        else:
+            column.start_date = parsed_start.normalized_value
+            column.month_name = parsed_start.month_name
+            column.month_number = parsed_start.month_number
+
+        if parsed_end is None:
+            column.end_date = end_date
+            if end_date is None:
+                validation_flags.append(f"period_end_date_missing:{column.name}")
+            else:
+                validation_flags.append(f"period_end_date_unparsed:{column.name}:{end_date}")
+        else:
+            column.end_date = parsed_end.normalized_value
+
+    return validation_flags
 
 
 def _find_period_header_row(clustered_rows: list[list[Word]]) -> list[Word]:

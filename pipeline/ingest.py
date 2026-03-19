@@ -8,6 +8,7 @@ import pandas as pd
 
 from models.source_models import (
     ParsedSourceDocument,
+    SourcePeriodAmount,
     ParsedSourceRow,
     PeriodColumnMetadata,
     SourceDocumentValidation,
@@ -87,6 +88,18 @@ def _coerce_string_list(value: Any) -> list[str]:
     return [str(item) for item in value]
 
 
+def _coerce_period_amount_records(value: Any) -> list[SourcePeriodAmount]:
+    if not isinstance(value, list):
+        return []
+    records: list[SourcePeriodAmount] = []
+    for item in value:
+        if isinstance(item, SourcePeriodAmount):
+            records.append(item)
+        elif isinstance(item, dict):
+            records.append(SourcePeriodAmount.model_validate(item))
+    return records
+
+
 def _strip_trailing_numeric_tokens(value: str) -> str:
     tokens = value.split()
     while tokens and _TRAILING_NUMERIC_TOKEN_PATTERN.fullmatch(tokens[-1]):
@@ -158,8 +171,12 @@ def _to_document_model(parsed_page: ParsedPage) -> ParsedSourceDocument:
                 x_center=column.x_center,
                 x_left=column.x_left,
                 x_right=column.x_right,
+                raw_start_date=column.raw_start_date,
+                raw_end_date=column.raw_end_date,
                 start_date=column.start_date,
                 end_date=column.end_date,
+                month_name=column.month_name,
+                month_number=column.month_number,
             )
             for column in parsed_page.period_columns
         ],
@@ -168,8 +185,12 @@ def _to_document_model(parsed_page: ParsedPage) -> ParsedSourceDocument:
             x_center=parsed_page.total_column.x_center,
             x_left=parsed_page.total_column.x_left,
             x_right=parsed_page.total_column.x_right,
+            raw_start_date=parsed_page.total_column.raw_start_date,
+            raw_end_date=parsed_page.total_column.raw_end_date,
             start_date=parsed_page.total_column.start_date,
             end_date=parsed_page.total_column.end_date,
+            month_name=parsed_page.total_column.month_name,
+            month_number=parsed_page.total_column.month_number,
         ),
         grand_total=dict(parsed_page.grand_total or {}),
         document_validation=SourceDocumentValidation(
@@ -185,6 +206,41 @@ def _parse_pdf_page(file_path: Path) -> ParsedPage:
     return parser.parse_pdf(file_path, page_number=_SOURCE_PAGE_INDEX)
 
 
+def _build_period_amount_records(
+    period_amounts: dict[str, int],
+    source_document: ParsedSourceDocument | None,
+) -> list[dict[str, Any]]:
+    if not period_amounts:
+        return []
+
+    records: list[dict[str, Any]] = []
+    period_metadata_by_name = {
+        column.name: column
+        for column in (source_document.period_columns if source_document is not None else [])
+    }
+
+    for period_name, amount in period_amounts.items():
+        metadata = period_metadata_by_name.get(period_name)
+        records.append(
+            {
+                "period_id": period_name,
+                "raw_start_date": metadata.raw_start_date if metadata is not None else None,
+                "raw_end_date": metadata.raw_end_date if metadata is not None else None,
+                "start_date": metadata.start_date if metadata is not None else None,
+                "end_date": metadata.end_date if metadata is not None else None,
+                "month_name": metadata.month_name if metadata is not None else None,
+                "month_number": metadata.month_number if metadata is not None else None,
+                "amount": amount,
+            }
+        )
+
+    if source_document is not None:
+        ordered_periods = {column.name: index for index, column in enumerate(source_document.period_columns)}
+        records.sort(key=lambda item: ordered_periods.get(item["period_id"], len(ordered_periods)))
+
+    return records
+
+
 def load_pdf(file_path: str | Path) -> pd.DataFrame:
     """Read page 2 of a PDF through the dynamic layout parser."""
     source_path = Path(file_path)
@@ -192,12 +248,17 @@ def load_pdf(file_path: str | Path) -> pd.DataFrame:
         raise FileNotFoundError(f"PDF not found: {source_path}")
 
     parsed_page = _parse_pdf_page(source_path)
+    source_document = _to_document_model(parsed_page)
     rows = [
         {
             "row_id": f"row-{index:0{_ROW_ID_WIDTH}d}",
             "dept_id": row.dept_id or "",
             "raw_description": row.style_description,
             "period_amounts": dict(row.amounts),
+            "period_amount_records": _build_period_amount_records(
+                dict(row.amounts),
+                source_document,
+            ),
             "row_total": row.row_total,
             "source_y": row.source_y,
             "source_top": row.source_top,
@@ -214,6 +275,7 @@ def load_pdf(file_path: str | Path) -> pd.DataFrame:
             "dept_id",
             "raw_description",
             "period_amounts",
+            "period_amount_records",
             "row_total",
             "source_y",
             "source_top",
@@ -221,7 +283,7 @@ def load_pdf(file_path: str | Path) -> pd.DataFrame:
             "validation_flags",
         ],
     )
-    frame.attrs["source_document"] = _to_document_model(parsed_page)
+    frame.attrs["source_document"] = source_document
     return frame
 
 
@@ -298,6 +360,9 @@ def prepare_source_rows(df: pd.DataFrame) -> list[ParsedSourceRow]:
                 raw_description=raw_description,
                 canonical_description=_normalize_description(raw_description),
                 period_amounts=_coerce_dict_of_ints(record.get("period_amounts")),
+                period_amount_records=_coerce_period_amount_records(
+                    record.get("period_amount_records")
+                ),
                 row_total=_coerce_optional_int(record.get("row_total")),
                 source_y=_coerce_optional_float(record.get("source_y")),
                 source_top=_coerce_optional_float(record.get("source_top")),
@@ -323,6 +388,7 @@ def ingest_source_data(file_path: str | None = None) -> pd.DataFrame:
                 "dept_id": "D15",
                 "raw_description": "BS 5PK WHITE SPORT TERRY TL",
                 "period_amounts": {},
+                "period_amount_records": [],
                 "row_total": None,
                 "source_y": None,
                 "source_top": None,
@@ -335,6 +401,7 @@ def ingest_source_data(file_path: str | None = None) -> pd.DataFrame:
             "dept_id",
             "raw_description",
             "period_amounts",
+            "period_amount_records",
             "row_total",
             "source_y",
             "source_top",

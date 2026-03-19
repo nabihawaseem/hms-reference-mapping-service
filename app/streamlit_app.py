@@ -92,6 +92,60 @@ def _result_to_frame(items: list[object]) -> pd.DataFrame:
     return pd.DataFrame([item.model_dump(mode="json") for item in items])
 
 
+def _period_metadata_frame(result: PipelineRunResult) -> pd.DataFrame:
+    source_document = result.source_document
+    if source_document is None or not source_document.period_columns:
+        return pd.DataFrame()
+
+    return pd.DataFrame(
+        [period_column.model_dump(mode="json") for period_column in source_document.period_columns]
+    )
+
+
+def _row_period_amounts_frame(result: PipelineRunResult) -> pd.DataFrame:
+    rows: list[dict[str, object]] = []
+    for source_row in result.source_rows:
+        for period_record in source_row.period_amount_records:
+            rows.append(
+                {
+                    "row_id": source_row.row_id,
+                    "dept_id": source_row.dept_id,
+                    "raw_description": source_row.raw_description,
+                    "period_id": period_record.period_id,
+                    "raw_start_date": period_record.raw_start_date,
+                    "raw_end_date": period_record.raw_end_date,
+                    "start_date": period_record.start_date,
+                    "end_date": period_record.end_date,
+                    "month_name": period_record.month_name,
+                    "month_number": period_record.month_number,
+                    "amount": period_record.amount,
+                }
+            )
+
+    return pd.DataFrame(rows)
+
+
+def _parsed_rows_display_frame(result: PipelineRunResult) -> pd.DataFrame:
+    parsed_frame = _result_to_frame(result.source_rows)
+    if parsed_frame.empty:
+        return parsed_frame
+
+    columns_to_drop = [
+        "period_amounts",
+        "period_amount_records",
+    ]
+    display_frame = parsed_frame.drop(
+        columns=[column for column in columns_to_drop if column in parsed_frame.columns]
+    )
+
+    if "validation_flags" in display_frame.columns:
+        display_frame["validation_flags"] = display_frame["validation_flags"].map(
+            lambda value: ", ".join(value) if value else ""
+        )
+
+    return display_frame
+
+
 def _matching_candidates_frame(
     result: PipelineRunResult,
     reviewed_results: dict[str, ReviewedMatch],
@@ -284,11 +338,22 @@ def _render_parsed_data_page(result: PipelineRunResult | None) -> None:
         st.info("Run the pipeline from the Upload Page to view parsed rows.")
         return
 
-    parsed_frame = _result_to_frame(result.source_rows)
+    parsed_frame = _parsed_rows_display_frame(result)
     if parsed_frame.empty:
         st.info("No parsed rows are available.")
         return
 
+    period_metadata = _period_metadata_frame(result)
+    if not period_metadata.empty:
+        st.markdown("**Detected Period Dates**")
+        st.dataframe(period_metadata, width="stretch", hide_index=True)
+
+    period_amounts_frame = _row_period_amounts_frame(result)
+    if not period_amounts_frame.empty:
+        st.markdown("**Row Period Amounts**")
+        st.dataframe(period_amounts_frame, width="stretch", hide_index=True)
+
+    st.markdown("**Parsed Source Rows**")
     st.dataframe(parsed_frame, width="stretch", hide_index=True)
 
 
