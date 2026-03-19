@@ -12,7 +12,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from models.match_models import MatchCandidate, MatchResult, ReviewedMatch  # noqa: E402
+from models.match_models import (  # noqa: E402
+    MatchCandidate,
+    MatchResult,
+    ReviewedMatch,
+    reviewed_match_from_result,
+)
 from models.proxy_models import ProxyItem  # noqa: E402
 from pipeline.ro_builder import build_ro_payload, export_ro_payload  # noqa: E402
 from run_pipeline import PipelineRunResult, run  # noqa: E402
@@ -46,17 +51,10 @@ def _build_default_reviewed_results(result: PipelineRunResult) -> dict[str, Revi
     for match_result in result.match_results:
         if match_result.status != "matched" or match_result.selected_proxy is None:
             continue
-        reviewed_results[match_result.row_id] = ReviewedMatch(
-            row_id=match_result.row_id,
+        reviewed_results[match_result.row_id] = reviewed_match_from_result(
+            match_result,
             status="matched",
-            selected_proxy=match_result.selected_proxy,
-            confidence=match_result.confidence,
-            reason=match_result.reason,
-            top_candidates=match_result.top_candidates,
-            original_status=match_result.status,
-            review_action="system",
             review_status="system",
-            review_notes=None,
         )
     return reviewed_results
 
@@ -174,14 +172,12 @@ def _build_reviewed_match(
         if match_result.reason
         else f"Reviewed in Streamlit as {review_action}."
     )
-    return ReviewedMatch(
-        row_id=match_result.row_id,
+    return reviewed_match_from_result(
+        match_result,
         status="matched",
         selected_proxy=selected_proxy,
         confidence=confidence,
         reason=reason,
-        top_candidates=match_result.top_candidates,
-        original_status=match_result.status,
         review_action=review_action,
         review_status=review_status,
         review_notes=review_notes or None,

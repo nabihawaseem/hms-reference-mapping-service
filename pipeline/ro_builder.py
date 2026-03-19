@@ -7,7 +7,7 @@ from typing import BinaryIO
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from models.match_models import MatchResult, ReviewedMatch
+from models.match_models import MatchResult, ReviewedMatch, reviewed_match_from_result
 from models.proxy_models import ProxyItem
 from models.source_models import ParsedSourceRow
 from utils.decorators import log_step, time_execution
@@ -111,19 +111,7 @@ def _coerce_reviewed_match(match_result: MatchResult | ReviewedMatch) -> Reviewe
     if isinstance(match_result, ReviewedMatch):
         return match_result
 
-    review_status = "system" if match_result.status == "matched" else "pending"
-    return ReviewedMatch(
-        row_id=match_result.row_id,
-        status=match_result.status,
-        selected_proxy=match_result.selected_proxy,
-        confidence=match_result.confidence,
-        reason=match_result.reason,
-        top_candidates=match_result.top_candidates,
-        original_status=match_result.status,
-        review_action="system",
-        review_status=review_status,
-        review_notes=None,
-    )
+    return reviewed_match_from_result(match_result)
 
 
 def _selected_candidate(match_result: ReviewedMatch):
@@ -179,10 +167,6 @@ def _candidate_rows(match_result: ReviewedMatch) -> list[dict[str, object]]:
         )
 
     return rows
-
-
-def _empty_payload_frame(columns: list[str]) -> pd.DataFrame:
-    return pd.DataFrame(columns=columns)
 
 
 @time_execution
