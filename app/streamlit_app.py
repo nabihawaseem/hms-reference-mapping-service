@@ -92,58 +92,129 @@ def _result_to_frame(items: list[object]) -> pd.DataFrame:
     return pd.DataFrame([item.model_dump(mode="json") for item in items])
 
 
-def _period_metadata_frame(result: PipelineRunResult) -> pd.DataFrame:
+def _format_list_value(value: object) -> object:
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    return value
+
+
+def _period_column_label(period_name: str, start_date: str | None, end_date: str | None) -> str:
+    if start_date and end_date:
+        return f"{period_name} | {start_date} to {end_date}"
+    return period_name
+
+
+def _parsed_data_wide_frame(result: PipelineRunResult) -> tuple[pd.DataFrame, list[str]]:
+    if not result.source_rows:
+        return pd.DataFrame(), []
+
     source_document = result.source_document
-    if source_document is None or not source_document.period_columns:
-        return pd.DataFrame()
+    ordered_periods = source_document.period_columns if source_document is not None else []
+    period_label_map = {
+        period_column.name: _period_column_label(
+            period_column.name,
+            period_column.start_date,
+            period_column.end_date,
+        )
+        for period_column in ordered_periods
+    }
+    period_display_columns = [period_label_map[period_column.name] for period_column in ordered_periods]
 
-    return pd.DataFrame(
-        [period_column.model_dump(mode="json") for period_column in source_document.period_columns]
-    )
-
-
-def _row_period_amounts_frame(result: PipelineRunResult) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for source_row in result.source_rows:
+        row_data = source_row.model_dump(mode="json")
+        row_data.pop("period_amounts", None)
+        row_data.pop("period_amount_records", None)
+        for key, value in list(row_data.items()):
+            row_data[key] = _format_list_value(value)
+
+        for period_column in ordered_periods:
+            row_data[period_label_map[period_column.name]] = None
+
         for period_record in source_row.period_amount_records:
-            rows.append(
-                {
-                    "row_id": source_row.row_id,
-                    "dept_id": source_row.dept_id,
-                    "raw_description": source_row.raw_description,
-                    "period_id": period_record.period_id,
-                    "raw_start_date": period_record.raw_start_date,
-                    "raw_end_date": period_record.raw_end_date,
-                    "start_date": period_record.start_date,
-                    "end_date": period_record.end_date,
-                    "month_name": period_record.month_name,
-                    "month_number": period_record.month_number,
-                    "amount": period_record.amount,
-                }
+            display_label = period_label_map.get(
+                period_record.period_id,
+                _period_column_label(
+                    period_record.period_id,
+                    period_record.start_date,
+                    period_record.end_date,
+                ),
             )
+            row_data[display_label] = period_record.amount
 
-    return pd.DataFrame(rows)
+        rows.append(row_data)
 
+    if source_document is not None and source_document.grand_total:
+        grand_total_row = {column: None for column in rows[0].keys()}
+        grand_total_row["row_id"] = "grand-total"
+        grand_total_row["raw_description"] = "Grand Total"
+        if "validation_flags" in grand_total_row:
+            grand_total_row["validation_flags"] = ", ".join(
+                source_document.document_validation.validation_flags
+            )
+        for period_column in ordered_periods:
+            display_label = period_label_map[period_column.name]
+            grand_total_row[display_label] = source_document.grand_total.get(period_column.name)
+        if "row_total" in grand_total_row:
+            grand_total_row["row_total"] = source_document.grand_total.get("Total")
+        rows.append(grand_total_row)
 
-def _parsed_rows_display_frame(result: PipelineRunResult) -> pd.DataFrame:
-    parsed_frame = _result_to_frame(result.source_rows)
-    if parsed_frame.empty:
-        return parsed_frame
-
-    columns_to_drop = [
-        "period_amounts",
-        "period_amount_records",
+    display_frame = pd.DataFrame(rows)
+    numeric_columns = [
+        *period_display_columns,
+        *[
+            column
+            for column in ("row_total", "source_y", "source_top", "source_bottom")
+            if column in display_frame.columns
+        ],
     ]
-    display_frame = parsed_frame.drop(
-        columns=[column for column in columns_to_drop if column in parsed_frame.columns]
-    )
+    for column in numeric_columns:
+        display_frame[column] = pd.to_numeric(display_frame[column], errors="coerce")
 
-    if "validation_flags" in display_frame.columns:
-        display_frame["validation_flags"] = display_frame["validation_flags"].map(
-            lambda value: ", ".join(value) if value else ""
-        )
+    left_priority_columns = [
+        "row_id",
+        "dept_id",
+        "raw_description",
+        "canonical_description",
+        "pack_size",
+        "color",
+        "segment",
+        "length_category",
+        "features",
+    ]
+    leading_columns = [
+        column for column in left_priority_columns if column in display_frame.columns
+    ]
+    trailing_columns = [
+        column
+        for column in display_frame.columns
+        if column not in leading_columns and column not in period_display_columns and column != "row_total"
+    ]
+    ordered_columns = leading_columns + period_display_columns
+    if "row_total" in display_frame.columns:
+        ordered_columns.append("row_total")
+    ordered_columns.extend(trailing_columns)
 
-    return display_frame
+    return display_frame.loc[:, ordered_columns], period_display_columns
+
+
+def _parsed_data_column_config(
+    frame: pd.DataFrame,
+    period_display_columns: list[str],
+) -> dict[str, object]:
+    column_config: dict[str, object] = {}
+    for column in period_display_columns:
+        column_config[column] = st.column_config.NumberColumn(column, format="%,d")
+
+    if "row_total" in frame.columns:
+        column_config["row_total"] = st.column_config.NumberColumn("row_total", format="%,d")
+    for float_column in ("source_y", "source_top", "source_bottom"):
+        if float_column in frame.columns:
+            column_config[float_column] = st.column_config.NumberColumn(
+                float_column,
+                format="%.2f",
+            )
+    return column_config
 
 
 def _matching_candidates_frame(
@@ -338,23 +409,17 @@ def _render_parsed_data_page(result: PipelineRunResult | None) -> None:
         st.info("Run the pipeline from the Upload Page to view parsed rows.")
         return
 
-    parsed_frame = _parsed_rows_display_frame(result)
+    parsed_frame, period_display_columns = _parsed_data_wide_frame(result)
     if parsed_frame.empty:
         st.info("No parsed rows are available.")
         return
 
-    period_metadata = _period_metadata_frame(result)
-    if not period_metadata.empty:
-        st.markdown("**Detected Period Dates**")
-        st.dataframe(period_metadata, width="stretch", hide_index=True)
-
-    period_amounts_frame = _row_period_amounts_frame(result)
-    if not period_amounts_frame.empty:
-        st.markdown("**Row Period Amounts**")
-        st.dataframe(period_amounts_frame, width="stretch", hide_index=True)
-
-    st.markdown("**Parsed Source Rows**")
-    st.dataframe(parsed_frame, width="stretch", hide_index=True)
+    st.dataframe(
+        parsed_frame,
+        width="stretch",
+        hide_index=True,
+        column_config=_parsed_data_column_config(parsed_frame, period_display_columns),
+    )
 
 
 def _render_matching_results_page(result: PipelineRunResult | None) -> None:
