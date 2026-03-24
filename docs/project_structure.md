@@ -106,8 +106,11 @@
 
 ## `tests/`
 
-### `tests/test_option_b_flow.py`
-- Unit tests for parser behavior, proxy parsing alignment, candidate retrieval, direct match, family match, conflict handling, and no-candidate scenarios.
+### `tests/test_mapping_cache.py`
+- Unit tests for mapped-data cache validation and cache-first matcher behavior.
+
+### `tests/test_exception_handler_conflicts.py`
+- Unit tests for exception-row conflict classification behavior.
 
 ### `tests/__init__.py`
 - Package marker for the test module.

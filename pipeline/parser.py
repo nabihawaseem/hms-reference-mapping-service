@@ -68,7 +68,7 @@ _NOISE_PHRASES = (
 )
 _NOISE_MARKERS = {"PROGRAM", "PROJECT", "PROMO", "PROMOTIONAL", "COMMERCIAL"}
 _TECHNICAL_MARKERS = {"SC", "DC", "PH", "NID", "STCL", "CL"}
-_LENGTH_ABBREVIATION_REPLACE_MAP = {
+_DEFAULT_ABBREVIATION_REPLACE_MAP = {
     "AS": "ANKLE",
     "TL": "TRAINER LINER",
     "QTR": "QUARTER",
@@ -115,17 +115,20 @@ def _normalize_text(description: str) -> str:
 
 def _expand_abbreviations(description: str) -> str:
     rules = _load_normalization_rules()
-    replace_map = rules.get("replace_map", {})
     expanded = description
 
-    if not isinstance(replace_map, dict):
-        replace_map = {}
+    replace_map: dict[str, str] = {}
+    raw_replace_map = rules.get("replace_map", {})
+    if isinstance(raw_replace_map, dict):
+        replace_map = {
+            str(abbreviation).upper(): str(replacement).upper()
+            for abbreviation, replacement in raw_replace_map.items()
+        }
+
+    for abbreviation, replacement in _DEFAULT_ABBREVIATION_REPLACE_MAP.items():
+        replace_map.setdefault(abbreviation, replacement)
 
     for abbreviation, replacement in replace_map.items():
-        pattern = re.compile(rf"\b{re.escape(str(abbreviation).upper())}\b")
-        expanded = pattern.sub(str(replacement).upper(), expanded)
-
-    for abbreviation, replacement in _LENGTH_ABBREVIATION_REPLACE_MAP.items():
         pattern = re.compile(rf"\b{re.escape(abbreviation)}\b")
         expanded = pattern.sub(replacement, expanded)
 

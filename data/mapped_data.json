@@ -1,0 +1,127 @@
+{
+  "customer_id": 186,
+  "customer_name": "PRIMARK",
+  "generated_from": "business_confirmed_screenshot_and_db_mapping",
+  "mappings": [
+    {
+      "pdf_description": "3PK Ladies Cushion Arch Socks Black",
+      "hms_description": "PRIMARK 3PK LADIES MASSAGE CUSHION ARCH BLACK",
+      "proxy_code": "PX-001913"
+    },
+    {
+      "pdf_description": "3PK Ladies Cushion Arch Socks White",
+      "hms_description": "PRIMARK 3PK LADIES MASSAGE CUSHION ARCH WHITE",
+      "proxy_code": "PX-001914"
+    },
+    {
+      "pdf_description": "3pk Sports Colour QTR",
+      "hms_description": "3PK SPORTS QUARTER LADIES",
+      "proxy_code": "PX-003813"
+    },
+    {
+      "pdf_description": "3pk Thermal Socks",
+      "hms_description": "3PK THERMAL SOCKS BLACK",
+      "proxy_code": "PX-003579"
+    },
+    {
+      "pdf_description": "5PK Crew Black",
+      "hms_description": "5PK LADIES CREW BLACK",
+      "proxy_code": "PX-003022"
+    },
+    {
+      "pdf_description": "5PK Crew White",
+      "hms_description": "5PK LADIES CREW WHITE",
+      "proxy_code": "PX-003023"
+    },
+    {
+      "pdf_description": "BS 5PK WHITE SPORT TERRY TL",
+      "hms_description": "186 5PK TERRY TRAINER LINER WHITE 144N 4\" SC CL",
+      "proxy_code": "PX-003524"
+    },
+    {
+      "pdf_description": "5PK Kids Invisible Footliners Black",
+      "hms_description": "PRIMARK 5PK KIDS INVISIBLE SOCKS BLACK",
+      "proxy_code": "PX-001905"
+    },
+    {
+      "pdf_description": "5PK Kids Invisible Footliners White",
+      "hms_description": "PRIMARK 5PK KIDS INVISIBLE SOCKS WHITE",
+      "proxy_code": "PX-001906"
+    },
+    {
+      "pdf_description": "5PK Kids Sports Terry Trainer Liner Blue",
+      "hms_description": "PRIMARK 5PK KIDS TERRY SPORTS TL BLUE",
+      "proxy_code": "PX-001930"
+    },
+    {
+      "pdf_description": "5PK Kids Sports Terry Trainer Liner White",
+      "hms_description": "PRIMARK 5PK KIDS TERRY SPORTS TL WHITE",
+      "proxy_code": "PX-001931"
+    },
+    {
+      "pdf_description": "5PK Kids TERRY QTR SOCK",
+      "hms_description": "BS 5PK WHITE SPORT TERRY QTR- SOLID",
+      "proxy_code": "PX-003734"
+    },
+    {
+      "pdf_description": "5PK Kids Terry Sports Ankle Stripe",
+      "hms_description": "BS 5PK MIX SPORT TERRY AS- STRIP",
+      "proxy_code": "PX-003733"
+    },
+    {
+      "pdf_description": "5PK Kids Terry Sports Black Ankle",
+      "hms_description": "PRIMARK 5PK KIDS HALF TERRY SPORTS ANKLE BLACK",
+      "proxy_code": "PX-001928"
+    },
+    {
+      "pdf_description": "5PK Kids Terry Sports White Ankle",
+      "hms_description": "PRIMARK 5PK KIDS HALF TERRY SPORTS ANKLE WHITE",
+      "proxy_code": "PX-001929"
+    },
+    {
+      "pdf_description": "5PK Men's Half Terry Trainer Liner Black",
+      "hms_description": "PRIMARK 5PK MENS HALF TERRY TRAINER LINER BLACK",
+      "proxy_code": "PX-001907"
+    },
+    {
+      "pdf_description": "5PK Men's Half Terry Trainer Liner Charcoal",
+      "hms_description": "5PK TERRY TL CHARCOAL MIX PACK AW25",
+      "proxy_code": "PX-003571"
+    },
+    {
+      "pdf_description": "5PK Men's Half Terry Trainer Liner White",
+      "hms_description": "PRIMARK 5PK MENS HALF TERRY TRAINER LINER WHITE",
+      "proxy_code": "PX-001908"
+    },
+    {
+      "pdf_description": "5pk Mens Sports terry",
+      "hms_description": "PRIMARK MEN'S SPORTS SOCK",
+      "proxy_code": "PX-003674"
+    },
+    {
+      "pdf_description": "7pk Ladies Low Quarter Colors",
+      "hms_description": "7PK 4 LETTUCE HEM+3 NORMAL WELT",
+      "proxy_code": "PX-003770"
+    },
+    {
+      "pdf_description": "7PK Ladies Trainer Socks Black",
+      "hms_description": "PRIMARK LADIES SOLID  7PK TRAINER LINER BLACK",
+      "proxy_code": "PX-002830"
+    },
+    {
+      "pdf_description": "7PK Ladies Trainer Socks White",
+      "hms_description": "PRIMARK LOW CUT SOCKS",
+      "proxy_code": "PX-001402"
+    },
+    {
+      "pdf_description": "7PK Men's Core Trainer Liner Grey",
+      "hms_description": "7PK CORE TRAINNER LINER GREY",
+      "proxy_code": "PX-003687"
+    },
+    {
+      "pdf_description": "7PK Men's Core Trainer Liner White",
+      "hms_description": "7PK CORE TRAINER LINER",
+      "proxy_code": "PX-003686"
+    }
+  ]
+}

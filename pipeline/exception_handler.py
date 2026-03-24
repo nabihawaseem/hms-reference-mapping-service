@@ -56,6 +56,18 @@ def capture_exception(
 
 
 def _has_conflicting_attributes(match_result: MatchResult) -> bool:
+    if match_result.selected_proxy is not None:
+        selected_candidate = next(
+            (
+                candidate
+                for candidate in match_result.top_candidates
+                if candidate.proxy_id == match_result.selected_proxy
+            ),
+            None,
+        )
+        if selected_candidate is not None:
+            return bool(selected_candidate.conflicting_attributes)
+
     return any(candidate.conflicting_attributes for candidate in match_result.top_candidates)
 
 
@@ -103,7 +115,7 @@ def _classify_failure(
             "Weak parsing signal: family signature and identity tokens are missing.",
         )
 
-    if retrieval_result is not None and retrieval_result.retrieval_path == "level3:fallback_all_proxies":
+    if retrieval_result is not None and retrieval_result.retrieval_path == "no_candidates":
         return (
             "no_retrieved_family_candidates",
             "No focused family/structured/token candidates were retrieved.",
@@ -151,7 +163,12 @@ def handle_exception_rows(
 
         reason = match_result.reason
         if has_conflicts:
-            reason = f"{reason} Conflicting attributes detected in top candidates."
+            conflict_scope = (
+                "selected candidate"
+                if match_result.selected_proxy is not None
+                else "top candidates"
+            )
+            reason = f"{reason} Conflicting attributes detected in {conflict_scope}."
         failure_stage, diagnostic_summary = _classify_failure(
             source_row=source_row,
             match_result=match_result,

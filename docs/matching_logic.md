@@ -130,9 +130,9 @@ confidence = clamp(raw_score / max_score, 0.0, 1.0)
 The project loads `config/thresholds.json` at runtime.
 
 ### Live thresholds
+- `high_score_autoselect_threshold = 0.85` (fallback default)
 - `direct_accept_threshold = 0.85`
 - `family_accept_threshold = 0.9`
-- `auto_accept = 0.9` as fallback if `family_accept_threshold` is absent
 
 ### Config values not currently used
 - `review = 0.6`
@@ -144,13 +144,13 @@ These values exist in config, but `match_rows()` does not currently branch on th
 
 ### `matched`
 - Exact match found
-- or direct-stage top candidate score is `>= direct_accept_threshold`
-- or family-stage top candidate score is `>= family_accept_threshold` and has no strong family conflicts
+- or direct-stage top candidate score is `> direct_accept_threshold` with no tied top score
+- or family-stage top candidate score is `> family_accept_threshold` with no tied top score
 
 ### `review`
 - No candidate was retrieved for the family stage
-- or the best candidate stayed below the family acceptance threshold
-- or the best family candidate has strong family conflicts even if its score is high
+- or the best candidate stayed at/below the stage acceptance threshold
+- or top candidates are tied at the same best score
 
 ### Not currently produced
 - `reject`
@@ -161,6 +161,6 @@ The summary model supports `no_match`, but the matcher does not currently emit i
 ## Why Deterministic Matching Instead of ML
 - Source rows and proxy items already carry structured merch signals after parsing, so the comparison problem is explicit rather than latent.
 - The current codebase needs auditability through matched, missing, and conflicting attributes, decision stage, and score gap.
-- Unit tests in `tests/test_option_b_flow.py` validate concrete rule behavior.
+- Unit tests in `tests/test_mapping_cache.py` and `tests/test_exception_handler_conflicts.py` validate concrete rule behavior.
 - There is no training dataset, model checkpoint, or model-serving path in the repo.
 - Manual review is already built around ranked candidates and diagnostics. Deterministic scoring fits that workflow directly.

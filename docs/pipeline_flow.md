@@ -76,7 +76,7 @@
   - `segment`
   - `length_category`
 - Each remaining candidate is scored by `compute_score()`.
-- If the top score is at or above `direct_accept_threshold`, the row becomes:
+- If the top score is strictly above `direct_accept_threshold` and is not tied, the row becomes:
   - `status = matched`
   - `decision_stage = direct_match`
 
@@ -87,7 +87,7 @@
   - intersection or single structured fields
   - `retrieval_keys` and `identity_tokens`
 - Only the retrieved subset is scored in the family stage.
-- If the top candidate reaches `family_accept_threshold` and has no strong family conflicts, the row becomes:
+- If the top score is strictly above `family_accept_threshold` and is not tied, the row becomes:
   - `status = matched`
   - `decision_stage = family_match`
 - Otherwise the row becomes:
@@ -96,15 +96,15 @@
 
 ### 6. Confidence Classification with `thresholds.json`
 - `config/thresholds.json` currently contains:
+  - `high_score_autoselect_threshold = 0.85`
   - `direct_accept_threshold = 0.85`
   - `family_accept_threshold = 0.9`
-  - `auto_accept = 0.9`
   - `review = 0.6`
   - `reject = 0.3`
 - The live matcher uses:
+  - `high_score_autoselect_threshold` as fallback default
   - `direct_accept_threshold`
   - `family_accept_threshold`
-  - `auto_accept` only as a fallback if `family_accept_threshold` is missing
 - The current matcher does not use the configured `review` or `reject` values.
 - The current matcher emits `matched` and `review` statuses; it does not emit `reject` or `no_match`.
 

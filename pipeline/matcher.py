@@ -1,22 +1,30 @@
 from __future__ import annotations
 
+from difflib import SequenceMatcher
 import json
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from models.match_models import MatchCandidate, MatchResult
 from models.proxy_models import ProxyItem
 from models.source_models import ParsedSourceRow
 from pipeline.candidate_retriever import build_proxy_candidate_index, retrieve_candidates_for_source
+from pipeline.mapping_cache import (
+    load_mapping_cache,
+    lookup_cached_mapping,
+    normalize_cache_description,
+)
+from pipeline.proxy_loader import find_proxy_item_by_code
 from utils.decorators import log_step, time_execution
+from utils.logger import get_logger
 
 _SCORING_RULES_PATH = Path(__file__).resolve().parents[1] / "config" / "scoring_rules.json"
 _THRESHOLDS_PATH = Path(__file__).resolve().parents[1] / "config" / "thresholds.json"
 _CLUSTER_ATTRIBUTES = ("pack_size", "segment", "length_category")
-_DEFAULT_DIRECT_ACCEPT_THRESHOLD = 0.85
-_DEFAULT_FAMILY_ACCEPT_THRESHOLD = 0.9
-_STRONG_FAMILY_CONFLICT_PREFIX = "family_conflict:"
+_DEFAULT_AUTOSELECT_THRESHOLD = 0.8
+_DECISION_RULE_VERSION = "high_score_autoselect_v1"
 _STRONG_IDENTITY_TOKENS = {
     "ARCH",
     "CUSHION",
@@ -72,6 +80,9 @@ _IDENTITY_EQUIVALENCE_GROUPS = (
     {"BOY", "BOYS"},
     {"GIRL", "GIRLS"},
 )
+_CACHE_DEBUG_SAMPLE_LIMIT = 5
+
+logger = get_logger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -90,6 +101,93 @@ def _load_thresholds() -> dict[str, float]:
 
 def _tokenize(description: str) -> set[str]:
     return {token for token in description.split() if token}
+
+
+def _closest_cache_keys(
+    normalized_description: str,
+    cache_keys: tuple[str, ...],
+    limit: int = 3,
+) -> list[str]:
+    if not normalized_description or not cache_keys:
+        return []
+
+    scored_keys = [
+        (
+            SequenceMatcher(None, normalized_description, cache_key).ratio(),
+            cache_key,
+        )
+        for cache_key in cache_keys
+    ]
+    scored_keys.sort(key=lambda item: (-item[0], item[1]))
+    return [cache_key for _, cache_key in scored_keys[:limit]]
+
+
+def _top_score_tied(candidates: list[MatchCandidate]) -> bool:
+    if len(candidates) < 2:
+        return False
+
+    top_score = candidates[0].score
+    return any(candidate.score == top_score for candidate in candidates[1:])
+
+
+def _decision_diagnostics(
+    candidates: list[MatchCandidate],
+    *,
+    auto_selected_by_high_score_rule: bool,
+    review_reason: str,
+    threshold: float | None = None,
+) -> dict[str, Any]:
+    top_score = candidates[0].score if candidates else None
+    second_score = candidates[1].score if len(candidates) > 1 else None
+    diagnostics: dict[str, Any] = {
+        "top_score": top_score,
+        "second_score": second_score,
+        "top_score_tied": _top_score_tied(candidates),
+        "auto_selected_by_high_score_rule": auto_selected_by_high_score_rule,
+        "review_reason": review_reason,
+        "decision_rule_version": _DECISION_RULE_VERSION,
+    }
+    if threshold is not None:
+        diagnostics["high_score_threshold"] = threshold
+    return diagnostics
+
+
+def _evaluate_high_score_autoselect(
+    candidates: list[MatchCandidate],
+    *,
+    threshold: float,
+) -> tuple[bool, dict[str, Any]]:
+    if not candidates:
+        return False, _decision_diagnostics(
+            candidates,
+            auto_selected_by_high_score_rule=False,
+            review_reason="no_candidates",
+            threshold=threshold,
+        )
+
+    if _top_score_tied(candidates):
+        return False, _decision_diagnostics(
+            candidates,
+            auto_selected_by_high_score_rule=False,
+            review_reason="tied_top_score",
+            threshold=threshold,
+        )
+
+    top_score = candidates[0].score
+    if top_score > threshold:
+        return True, _decision_diagnostics(
+            candidates,
+            auto_selected_by_high_score_rule=True,
+            review_reason="existing_rule",
+            threshold=threshold,
+        )
+
+    return False, _decision_diagnostics(
+        candidates,
+        auto_selected_by_high_score_rule=False,
+        review_reason="score_not_above_threshold",
+        threshold=threshold,
+    )
 
 
 def _normalize_identity_token(token: str) -> str:
@@ -435,33 +533,29 @@ def _score_proxies(
     return rank_candidates(scored_candidates)
 
 
-def _has_strong_family_conflicts(candidate: MatchCandidate) -> bool:
-    return any(
-        conflict == "identity_family_mismatch"
-        or conflict.startswith(_STRONG_FAMILY_CONFLICT_PREFIX)
-        for conflict in candidate.conflicting_attributes
-    )
-
-
 def _build_stage_result(
     source_row: ParsedSourceRow,
     *,
     status: str,
     decision_stage: str,
+    match_type: str | None = None,
     reason: str,
     top_candidates: list[MatchCandidate],
     selected_proxy: int | None,
     confidence: float,
+    debug_fields: dict[str, Any] | None = None,
 ) -> MatchResult:
     return MatchResult(
         row_id=source_row.row_id,
         status=status,
         decision_stage=decision_stage,
+        match_type=match_type or decision_stage,
         selected_proxy=selected_proxy,
         confidence=confidence,
         score_gap=_score_gap(top_candidates),
         reason=reason,
         top_candidates=top_candidates,
+        debug_fields=debug_fields or {},
     )
 
 
@@ -476,18 +570,116 @@ def match_rows(
     if not source_records:
         return results
 
-    candidate_index = build_proxy_candidate_index(proxy_records)
-    thresholds = _load_thresholds()
-    direct_accept_threshold = thresholds.get(
-        "direct_accept_threshold",
-        _DEFAULT_DIRECT_ACCEPT_THRESHOLD,
+    mapping_cache = load_mapping_cache()
+    cache_keys = tuple(mapping_cache.lookup_by_description.keys())
+    logger.info(
+        "Cache diagnostics: loaded mapped data file '%s' with %d mappings.",
+        mapping_cache.loaded_path,
+        mapping_cache.mapping_count,
     )
-    family_accept_threshold = thresholds.get(
-        "family_accept_threshold",
-        thresholds.get("auto_accept", _DEFAULT_FAMILY_ACCEPT_THRESHOLD),
+    logger.info(
+        "Cache diagnostics: first normalized cache keys (max %d): %s",
+        _CACHE_DEBUG_SAMPLE_LIMIT,
+        list(cache_keys[:_CACHE_DEBUG_SAMPLE_LIMIT]),
+    )
+    logger.info(
+        "Cache diagnostics: lookup input field is ParsedSourceRow.raw_description."
+    )
+    for index, sample_row in enumerate(source_records[:_CACHE_DEBUG_SAMPLE_LIMIT], start=1):
+        logger.info(
+            "Cache diagnostics: input sample %d (%s) -> %s",
+            index,
+            sample_row.row_id,
+            sample_row.raw_description,
+        )
+
+    candidate_index = None
+    thresholds = _load_thresholds()
+    default_autoselect_threshold = float(
+        thresholds.get("high_score_autoselect_threshold", _DEFAULT_AUTOSELECT_THRESHOLD)
+    )
+    direct_accept_threshold = float(
+        thresholds.get("direct_accept_threshold", default_autoselect_threshold)
+    )
+    family_accept_threshold = float(
+        thresholds.get("family_accept_threshold", default_autoselect_threshold)
     )
 
-    for source_row in source_records:
+    for row_index, source_row in enumerate(source_records):
+        raw_description = source_row.raw_description
+        normalized_cache_key = normalize_cache_description(raw_description)
+        cached_mapping = lookup_cached_mapping(mapping_cache, raw_description)
+        cache_hit = cached_mapping is not None
+        closest_keys = _closest_cache_keys(normalized_cache_key, cache_keys)
+        row_cache_debug_fields: dict[str, Any] = {
+            "cache_lookup_attempted": True,
+            "cache_lookup_key": normalized_cache_key,
+            "cache_hit": cache_hit,
+            "cache_loaded_path": mapping_cache.loaded_path,
+        }
+        if row_index < _CACHE_DEBUG_SAMPLE_LIMIT:
+            logger.info(
+                "Cache diagnostics row %s: raw='%s' | normalized='%s' | "
+                "lookup_attempted=True | key_exists=%s | closest_keys=%s",
+                source_row.row_id,
+                raw_description,
+                normalized_cache_key,
+                cache_hit,
+                closest_keys,
+            )
+
+        if cached_mapping is not None:
+            selected_proxy = find_proxy_item_by_code(
+                cached_mapping.proxy_code,
+                proxy_items=proxy_records,
+            )
+            if selected_proxy is None:
+                raise ValueError(
+                    "Cache lookup matched source description "
+                    f"'{source_row.raw_description}' (row '{source_row.row_id}') "
+                    f"to proxy code '{cached_mapping.proxy_code}', but that proxy code "
+                    "was not found via the canonical proxy loader path."
+                )
+
+            cached_candidate = MatchCandidate(
+                row_id=source_row.row_id,
+                proxy_id=selected_proxy.proxy_id,
+                score=1.0,
+                rank=1,
+                matched_attributes=[
+                    "cache_lookup",
+                    "proxy_code",
+                    f"hms_description:{cached_mapping.hms_description}",
+                ],
+                missing_attributes=[],
+                conflicting_attributes=[],
+            )
+            results.append(
+                _build_stage_result(
+                    source_row,
+                    status="matched",
+                    decision_stage="cache_match",
+                    match_type="cache_match",
+                    selected_proxy=selected_proxy.proxy_id,
+                    confidence=1.0,
+                    reason="cache_match",
+                    top_candidates=[cached_candidate],
+                    debug_fields={
+                        **row_cache_debug_fields,
+                        **_decision_diagnostics(
+                            [cached_candidate],
+                            auto_selected_by_high_score_rule=False,
+                            review_reason="existing_rule",
+                        ),
+                        "cache_source": "mapped_data.json",
+                        "matched_pdf_description": cached_mapping.pdf_description,
+                        "matched_hms_description": cached_mapping.hms_description,
+                        "proxy_code": cached_mapping.proxy_code,
+                    },
+                )
+            )
+            continue
+
         exact_proxies = exact_match(source_row, proxy_records)
         if exact_proxies:
             exact_candidates = _build_exact_match_candidates(source_row, exact_proxies)
@@ -500,13 +692,25 @@ def match_rows(
                     confidence=1.0,
                     reason="exact_match",
                     top_candidates=exact_candidates,
+                    debug_fields={
+                        **row_cache_debug_fields,
+                        **_decision_diagnostics(
+                            exact_candidates,
+                            auto_selected_by_high_score_rule=False,
+                            review_reason="existing_rule",
+                        ),
+                    },
                 )
             )
             continue
 
         direct_proxies = cluster_filter(source_row, proxy_records)
         direct_candidates = _score_proxies(source_row, direct_proxies)
-        if direct_candidates and direct_candidates[0].score >= direct_accept_threshold:
+        should_auto_select_direct, direct_decision_debug = _evaluate_high_score_autoselect(
+            direct_candidates,
+            threshold=direct_accept_threshold,
+        )
+        if should_auto_select_direct:
             results.append(
                 _build_stage_result(
                     source_row,
@@ -516,10 +720,16 @@ def match_rows(
                     confidence=direct_candidates[0].score,
                     reason="direct_match",
                     top_candidates=direct_candidates,
+                    debug_fields={
+                        **row_cache_debug_fields,
+                        **direct_decision_debug,
+                    },
                 )
             )
             continue
 
+        if candidate_index is None:
+            candidate_index = build_proxy_candidate_index(proxy_records)
         retrieval_result = retrieve_candidates_for_source(source_row, candidate_index)
         retrieved_proxies = retrieval_result.candidates
         if not retrieved_proxies:
@@ -532,14 +742,25 @@ def match_rows(
                     confidence=0.0,
                     reason="review_after_family",
                     top_candidates=[],
+                    debug_fields={
+                        **row_cache_debug_fields,
+                        **_decision_diagnostics(
+                            [],
+                            auto_selected_by_high_score_rule=False,
+                            review_reason="no_candidates",
+                        ),
+                    },
                 )
             )
             continue
 
         family_candidates = _score_proxies(source_row, retrieved_proxies)
+        should_auto_select_family, family_decision_debug = _evaluate_high_score_autoselect(
+            family_candidates,
+            threshold=family_accept_threshold,
+        )
         top_family_candidate = family_candidates[0]
-        strong_family_conflicts = _has_strong_family_conflicts(top_family_candidate)
-        if top_family_candidate.score >= family_accept_threshold and not strong_family_conflicts:
+        if should_auto_select_family:
             results.append(
                 _build_stage_result(
                     source_row,
@@ -549,6 +770,10 @@ def match_rows(
                     confidence=top_family_candidate.score,
                     reason="family_match",
                     top_candidates=family_candidates,
+                    debug_fields={
+                        **row_cache_debug_fields,
+                        **family_decision_debug,
+                    },
                 )
             )
             continue
@@ -562,6 +787,10 @@ def match_rows(
                 confidence=top_family_candidate.score,
                 reason="review_after_family",
                 top_candidates=family_candidates,
+                debug_fields={
+                    **row_cache_debug_fields,
+                    **family_decision_debug,
+                },
             )
         )
 

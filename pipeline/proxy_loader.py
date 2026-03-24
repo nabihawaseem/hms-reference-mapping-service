@@ -156,6 +156,14 @@ def _to_optional_int(value: Any) -> int | None:
     return int(value)
 
 
+def _normalize_proxy_code_value(proxy_code: str | None) -> str | None:
+    if proxy_code is None:
+        return None
+
+    normalized_proxy_code = str(proxy_code).strip().upper()
+    return normalized_proxy_code or None
+
+
 def _build_proxy_item(
     master_row: dict[str, Any],
     detail_rows: list[dict[str, Any]],
@@ -316,7 +324,33 @@ def load_proxy_items(force_refresh: bool = False) -> list[ProxyItem]:
     _PROXY_ITEMS_CACHE = tuple(item.model_copy(deep=True) for item in proxy_items)
     return proxy_items
 
+def find_proxy_item_by_code(
+    proxy_code: str,
+    proxy_items: list[ProxyItem] | None = None,
+) -> ProxyItem | None:
+    """Resolve one proxy item by code through the canonical proxy loader path."""
+    normalized_target = _normalize_proxy_code_value(proxy_code)
+    if normalized_target is None:
+        return None
 
-def load_proxy_records(force_refresh: bool = False) -> list[ProxyItem]:
-    """Compatibility alias for older placeholder pipeline code."""
-    return load_proxy_items(force_refresh=force_refresh)
+    def _find_in_items(items: list[ProxyItem]) -> ProxyItem | None:
+        matched_items = [
+            proxy_item
+            for proxy_item in items
+            if _normalize_proxy_code_value(proxy_item.proxy_code) == normalized_target
+        ]
+        if len(matched_items) > 1:
+            raise ValueError(
+                "Multiple proxy items share proxy_code "
+                f"'{normalized_target}'. Cannot resolve cache hit deterministically."
+            )
+        if not matched_items:
+            return None
+        return matched_items[0]
+
+    if proxy_items is not None:
+        matched_proxy = _find_in_items(proxy_items)
+        if matched_proxy is not None:
+            return matched_proxy
+
+    return _find_in_items(load_proxy_items())
