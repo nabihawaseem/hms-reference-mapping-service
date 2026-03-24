@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from models.match_models import MatchResult
 from models.proxy_models import ProxyItem
-from models.source_models import ParsedSourceRow
+from models.source_models import ParsedSourceDocument, ParsedSourceRow
 from pipeline.exception_handler import ExceptionRow, PipelineError, capture_exception, handle_exception_rows
 from pipeline.ingest import ingest_source_data
 from pipeline.matcher import match_rows
@@ -29,6 +29,8 @@ class PipelineSummary(BaseModel):
 
 class PipelineRunResult(BaseModel):
     input_file: str | None = None
+    run_mode: str = "full"
+    source_document: ParsedSourceDocument | None = None
     source_rows: list[ParsedSourceRow] = Field(default_factory=list)
     proxy_items: list[ProxyItem] = Field(default_factory=list)
     match_results: list[MatchResult] = Field(default_factory=list)
@@ -56,6 +58,56 @@ def _build_summary(
     )
 
 
+def _extract_source_document(source_frame: object) -> ParsedSourceDocument | None:
+    raw_source_document = getattr(source_frame, "attrs", {}).get("source_document")
+    if isinstance(raw_source_document, ParsedSourceDocument):
+        return raw_source_document
+    if isinstance(raw_source_document, dict):
+        return ParsedSourceDocument.model_validate(raw_source_document)
+    return None
+
+
+@time_execution
+@log_step
+def run_parse_only(file_path: str | Path | None = None) -> PipelineRunResult:
+    """Execute only ingestion and parsing and return the partial pipeline state."""
+    source_rows: list[ParsedSourceRow] = []
+    source_document: ParsedSourceDocument | None = None
+    errors: list[PipelineError] = []
+    current_stage = "ingest_source_data"
+    input_file = str(file_path) if file_path is not None else None
+
+    try:
+        source_frame = ingest_source_data(input_file)
+        source_document = _extract_source_document(source_frame)
+        current_stage = "parse_rows"
+        source_rows = parse_source_records(source_frame)
+    except Exception as exc:
+        context = {"stage": current_stage}
+        if input_file:
+            context["input_file"] = input_file
+        errors.append(capture_exception(exc, context))
+
+    return PipelineRunResult(
+        input_file=input_file,
+        run_mode="parse_only",
+        source_document=source_document,
+        source_rows=source_rows,
+        proxy_items=[],
+        match_results=[],
+        exception_rows=[],
+        ro_payloads=[],
+        errors=errors,
+        summary=_build_summary(
+            source_rows=source_rows,
+            proxy_items=[],
+            match_results=[],
+            exception_rows=[],
+            ro_payloads=[],
+        ),
+    )
+
+
 @time_execution
 @log_step
 def run(file_path: str | Path | None = None) -> PipelineRunResult:
@@ -65,12 +117,14 @@ def run(file_path: str | Path | None = None) -> PipelineRunResult:
     match_results: list[MatchResult] = []
     exception_rows: list[ExceptionRow] = []
     ro_payloads: list[ROPayload] = []
+    source_document: ParsedSourceDocument | None = None
     errors: list[PipelineError] = []
     current_stage = "ingest_source_data"
     input_file = str(file_path) if file_path is not None else None
 
     try:
         source_frame = ingest_source_data(input_file)
+        source_document = _extract_source_document(source_frame)
         current_stage = "parse_rows"
         source_rows = parse_source_records(source_frame)
         current_stage = "load_proxy_items"
@@ -89,6 +143,8 @@ def run(file_path: str | Path | None = None) -> PipelineRunResult:
 
     return PipelineRunResult(
         input_file=input_file,
+        run_mode="full",
+        source_document=source_document,
         source_rows=source_rows,
         proxy_items=proxy_items,
         match_results=match_results,

@@ -15,7 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from models.match_models import MatchCandidate, MatchResult, ReviewedMatch  # noqa: E402
 from models.proxy_models import ProxyItem  # noqa: E402
 from pipeline.ro_builder import build_ro_payload, export_ro_payload  # noqa: E402
-from run_pipeline import PipelineRunResult, run  # noqa: E402
+from run_pipeline import PipelineRunResult, run, run_parse_only  # noqa: E402
 
 _SESSION_RESULT_KEY = "pipeline_result"
 _SESSION_FILENAME_KEY = "uploaded_filename"
@@ -92,6 +92,131 @@ def _result_to_frame(items: list[object]) -> pd.DataFrame:
     return pd.DataFrame([item.model_dump(mode="json") for item in items])
 
 
+def _format_list_value(value: object) -> object:
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value)
+    return value
+
+
+def _period_column_label(period_name: str, start_date: str | None, end_date: str | None) -> str:
+    if start_date and end_date:
+        return f"{period_name} | {start_date} to {end_date}"
+    return period_name
+
+
+def _parsed_data_wide_frame(result: PipelineRunResult) -> tuple[pd.DataFrame, list[str]]:
+    if not result.source_rows:
+        return pd.DataFrame(), []
+
+    source_document = result.source_document
+    ordered_periods = source_document.period_columns if source_document is not None else []
+    period_label_map = {
+        period_column.name: _period_column_label(
+            period_column.name,
+            period_column.start_date,
+            period_column.end_date,
+        )
+        for period_column in ordered_periods
+    }
+    period_display_columns = [period_label_map[period_column.name] for period_column in ordered_periods]
+
+    rows: list[dict[str, object]] = []
+    for source_row in result.source_rows:
+        row_data = source_row.model_dump(mode="json")
+        row_data.pop("period_amounts", None)
+        row_data.pop("period_amount_records", None)
+        for key, value in list(row_data.items()):
+            row_data[key] = _format_list_value(value)
+
+        for period_column in ordered_periods:
+            row_data[period_label_map[period_column.name]] = None
+
+        for period_record in source_row.period_amount_records:
+            display_label = period_label_map.get(
+                period_record.period_id,
+                _period_column_label(
+                    period_record.period_id,
+                    period_record.start_date,
+                    period_record.end_date,
+                ),
+            )
+            row_data[display_label] = period_record.amount
+
+        rows.append(row_data)
+
+    if source_document is not None and source_document.grand_total:
+        grand_total_row = {column: None for column in rows[0].keys()}
+        grand_total_row["row_id"] = "grand-total"
+        grand_total_row["raw_description"] = "Grand Total"
+        if "validation_flags" in grand_total_row:
+            grand_total_row["validation_flags"] = ", ".join(
+                source_document.document_validation.validation_flags
+            )
+        for period_column in ordered_periods:
+            display_label = period_label_map[period_column.name]
+            grand_total_row[display_label] = source_document.grand_total.get(period_column.name)
+        if "row_total" in grand_total_row:
+            grand_total_row["row_total"] = source_document.grand_total.get("Total")
+        rows.append(grand_total_row)
+
+    display_frame = pd.DataFrame(rows)
+    numeric_columns = [
+        *period_display_columns,
+        *[
+            column
+            for column in ("row_total", "source_y", "source_top", "source_bottom")
+            if column in display_frame.columns
+        ],
+    ]
+    for column in numeric_columns:
+        display_frame[column] = pd.to_numeric(display_frame[column], errors="coerce")
+
+    left_priority_columns = [
+        "row_id",
+        "dept_id",
+        "raw_description",
+        "canonical_description",
+        "pack_size",
+        "color",
+        "segment",
+        "length_category",
+        "features",
+    ]
+    leading_columns = [
+        column for column in left_priority_columns if column in display_frame.columns
+    ]
+    trailing_columns = [
+        column
+        for column in display_frame.columns
+        if column not in leading_columns and column not in period_display_columns and column != "row_total"
+    ]
+    ordered_columns = leading_columns + period_display_columns
+    if "row_total" in display_frame.columns:
+        ordered_columns.append("row_total")
+    ordered_columns.extend(trailing_columns)
+
+    return display_frame.loc[:, ordered_columns], period_display_columns
+
+
+def _parsed_data_column_config(
+    frame: pd.DataFrame,
+    period_display_columns: list[str],
+) -> dict[str, object]:
+    column_config: dict[str, object] = {}
+    for column in period_display_columns:
+        column_config[column] = st.column_config.NumberColumn(column, format="%,d")
+
+    if "row_total" in frame.columns:
+        column_config["row_total"] = st.column_config.NumberColumn("row_total", format="%,d")
+    for float_column in ("source_y", "source_top", "source_bottom"):
+        if float_column in frame.columns:
+            column_config[float_column] = st.column_config.NumberColumn(
+                float_column,
+                format="%.2f",
+            )
+    return column_config
+
+
 def _matching_candidates_frame(
     result: PipelineRunResult,
     reviewed_results: dict[str, ReviewedMatch],
@@ -131,6 +256,8 @@ def _render_pipeline_status(result: PipelineRunResult) -> None:
     if result.errors:
         st.error("Pipeline completed with errors.")
         st.json([error.model_dump(mode="json") for error in result.errors])
+    elif result.run_mode == "parse_only":
+        st.success("Parsing completed successfully.")
     else:
         st.success("Pipeline executed successfully.")
 
@@ -222,20 +349,42 @@ def _run_pipeline_from_upload(uploaded_file: st.runtime.uploaded_file_manager.Up
             temp_path.unlink()
 
 
+def _run_parse_only_from_upload(uploaded_file: st.runtime.uploaded_file_manager.UploadedFile) -> None:
+    suffix = Path(uploaded_file.name).suffix or ".pdf"
+    temp_path: Path | None = None
+
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+            temp_file.write(uploaded_file.getbuffer())
+            temp_path = Path(temp_file.name)
+
+        result = run_parse_only(temp_path)
+        _set_pipeline_result(result, uploaded_file.name)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
+
+
 def _render_upload_page() -> None:
     st.subheader("Upload Page")
-    st.write("Upload a PDF and execute the proxy mapping pipeline.")
+    st.write("Upload a PDF, inspect the parsed rows first, or run the full mapping pipeline.")
 
     uploaded_file = st.file_uploader("Upload PDF", type=["pdf"])
-    run_clicked = st.button("Run Pipeline", type="primary", width="stretch")
+    button_columns = st.columns(2)
+    parse_only_clicked = button_columns[0].button("Parse Only", type="primary", width="stretch")
+    run_clicked = button_columns[1].button("Run Full Pipeline", width="stretch")
 
-    if run_clicked:
+    if parse_only_clicked or run_clicked:
         if uploaded_file is None:
             st.warning("Upload a PDF before running the pipeline.")
             return
 
-        with st.spinner("Running pipeline..."):
-            _run_pipeline_from_upload(uploaded_file)
+        if parse_only_clicked:
+            with st.spinner("Parsing uploaded PDF..."):
+                _run_parse_only_from_upload(uploaded_file)
+        else:
+            with st.spinner("Running pipeline..."):
+                _run_pipeline_from_upload(uploaded_file)
 
     result = _get_pipeline_result()
     if result is None:
@@ -246,6 +395,10 @@ def _render_upload_page() -> None:
     filename = st.session_state.get(_SESSION_FILENAME_KEY)
     if filename:
         st.caption(f"Latest upload: {filename}")
+    if result.run_mode == "parse_only":
+        st.caption("Latest run mode: parse only")
+    else:
+        st.caption("Latest run mode: full pipeline")
     _summary_metrics(result)
     _render_pipeline_status(result)
 
@@ -256,18 +409,26 @@ def _render_parsed_data_page(result: PipelineRunResult | None) -> None:
         st.info("Run the pipeline from the Upload Page to view parsed rows.")
         return
 
-    parsed_frame = _result_to_frame(result.source_rows)
+    parsed_frame, period_display_columns = _parsed_data_wide_frame(result)
     if parsed_frame.empty:
         st.info("No parsed rows are available.")
         return
 
-    st.dataframe(parsed_frame, width="stretch", hide_index=True)
+    st.dataframe(
+        parsed_frame,
+        width="stretch",
+        hide_index=True,
+        column_config=_parsed_data_column_config(parsed_frame, period_display_columns),
+    )
 
 
 def _render_matching_results_page(result: PipelineRunResult | None) -> None:
     st.subheader("Matching Results Page")
     if result is None:
         st.info("Run the pipeline from the Upload Page to view matching results.")
+        return
+    if result.run_mode == "parse_only":
+        st.info("This result was generated with Parse Only. Run the full pipeline to view matching results.")
         return
 
     reviewed_results = _get_reviewed_results()
@@ -292,6 +453,9 @@ def _render_exception_page(result: PipelineRunResult | None) -> None:
     st.subheader("Exception Page")
     if result is None:
         st.info("Run the pipeline from the Upload Page to view exception rows.")
+        return
+    if result.run_mode == "parse_only":
+        st.info("This result was generated with Parse Only. Run the full pipeline to review exceptions.")
         return
 
     reviewed_results = _get_reviewed_results()
@@ -436,6 +600,9 @@ def _render_ro_payload_page(result: PipelineRunResult | None) -> None:
     st.subheader("RO Payload Page")
     if result is None:
         st.info("Run the pipeline from the Upload Page to view payload previews.")
+        return
+    if result.run_mode == "parse_only":
+        st.info("This result was generated with Parse Only. Run the full pipeline to build RO payloads.")
         return
 
     final_matches = _get_final_matches(result)
