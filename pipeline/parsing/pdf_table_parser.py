@@ -8,7 +8,7 @@ import pdfplumber
 from .geometry import cluster_rows, looks_like_grand_total
 from .header import detect_header_structure, infer_period_columns, infer_total_column
 from .models import Column, DocumentValidation, HeaderStructure, ParsedPage, ParsedRow, Word
-from .rows import parse_grand_total, parse_row
+from .rows import infer_text_column_starts, parse_grand_total, parse_row
 from .validation import validate_document, validate_row
 from utils.logger import get_logger
 
@@ -54,6 +54,14 @@ class DynamicPDFTableParser:
         rows: list[ParsedRow] = []
         grand_total: dict[str, int] | None = None
         first_numeric_x = min(column.x_left for column in header.period_columns)
+        text_column_starts = infer_text_column_starts(
+            [
+                row_group
+                for row_group in row_groups
+                if not looks_like_grand_total(row_group)
+            ],
+            first_numeric_x,
+        )
 
         for row_group in row_groups:
             if looks_like_grand_total(row_group):
@@ -69,6 +77,7 @@ class DynamicPDFTableParser:
                 header.period_columns,
                 header.total_column,
                 first_numeric_x,
+                text_column_starts=text_column_starts,
             )
             if row is None:
                 continue
@@ -123,9 +132,16 @@ class DynamicPDFTableParser:
         period_columns: list[Column],
         total_column: Column,
         first_numeric_x: float,
+        text_column_starts: list[float] | None = None,
     ) -> ParsedRow | None:
         """Parse a single clustered row into descriptor text and numeric period values."""
-        return parse_row(row_words, period_columns, total_column, first_numeric_x)
+        return parse_row(
+            row_words,
+            period_columns,
+            total_column,
+            first_numeric_x,
+            text_column_starts=text_column_starts,
+        )
 
     def parse_grand_total(
         self,
