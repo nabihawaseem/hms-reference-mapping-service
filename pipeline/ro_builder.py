@@ -25,6 +25,8 @@ _MST_COLUMNS = [
     "SELECTED_PROXY_ID",
     "PROXY_CODE",
     "PROG_ID",
+    "GEN_IDS",
+    "GEN_ID_STATUS",
     "NDL_ID",
     "PRODCATG_ID",
     "MATCH_CONFIDENCE",
@@ -72,6 +74,8 @@ class ROEntryMstPayload(BaseModel):
     proxy_id: int
     proxy_code: str
     prog_id: int | None = None
+    gen_ids: list[int] = Field(default_factory=list)
+    gen_id_status: str | None = None
     ndl_id: int | None = None
     prodcatg_id: int | None = None
     status: str
@@ -101,6 +105,10 @@ class ROPayload(BaseModel):
 
 def _join_list(values: list[str]) -> str:
     return " | ".join(values)
+
+
+def _join_int_list(values: list[int]) -> str:
+    return " | ".join(str(value) for value in values)
 
 
 def _build_roentry_id(row_id: str) -> str:
@@ -205,9 +213,11 @@ def build_ro_payload(
                 "REVIEW_STATUS": match_result.review_status,
                 "SELECTED_PROXY_ID": proxy_item.proxy_id,
                 "PROXY_CODE": proxy_item.proxy_code,
-                "PROG_ID": proxy_item.prog_id,
-                "NDL_ID": proxy_item.ndl_id,
-                "PRODCATG_ID": proxy_item.prodcatg_id,
+                "PROG_ID": match_result.gen_id,
+                "GEN_IDS": _join_int_list(match_result.gen_ids),
+                "GEN_ID_STATUS": match_result.enrichment_status,
+                "NDL_ID": match_result.ndl_id,
+                "PRODCATG_ID": match_result.prodcatg_id,
                 "MATCH_CONFIDENCE": match_result.confidence,
                 "MATCH_REASON": match_result.reason,
                 "REVIEW_NOTE": match_result.review_notes,
@@ -317,9 +327,11 @@ def build_ro_payloads(
                     row_id=match_result.row_id,
                     proxy_id=proxy_item.proxy_id,
                     proxy_code=proxy_item.proxy_code,
-                    prog_id=proxy_item.prog_id,
-                    ndl_id=proxy_item.ndl_id,
-                    prodcatg_id=proxy_item.prodcatg_id,
+                    prog_id=match_result.gen_id,
+                    gen_ids=list(match_result.gen_ids),
+                    gen_id_status=match_result.enrichment_status,
+                    ndl_id=match_result.ndl_id,
+                    prodcatg_id=match_result.prodcatg_id,
                     status=match_result.status,
                 ),
                 roentry_dtl=ROEntryDtlPayload(

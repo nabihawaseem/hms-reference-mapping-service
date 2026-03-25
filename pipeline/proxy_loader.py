@@ -4,6 +4,8 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
+from pydantic import BaseModel, Field
+
 from db.oracle_connection import get_connection
 from models.proxy_models import ProxyItem
 from pipeline.parser import parse_description
@@ -52,6 +54,28 @@ _PROG_ID_CANDIDATES = ("PROG_ID", "PROGRAM_ID")
 _NDL_ID_CANDIDATES = ("NDL_ID",)
 _PRODCATG_ID_CANDIDATES = ("PRODCATG_ID", "PROD_CATG_ID", "PRODUCT_CATEGORY_ID")
 _PROXY_ITEMS_CACHE: tuple[ProxyItem, ...] | None = None
+_PROXY_PLAN_ATTRIBUTES_SQL = """
+SELECT DISTINCT
+    p.GEN_ID,
+    p.NDL_ID,
+    p.PRODCATG_ID
+FROM SMPL.FR_PXITEM_MST m
+JOIN SMPL.FR_PXITEM_DTL d
+    ON d.TRANMSTPK_FK = m.TRANMST_PK
+JOIN SMPL.VW_PLAN_DTL p
+    ON p.TRANDTL_PK = d.TRANDTLPK_FK
+WHERE m.PXITEM_CODE = :pxitem_code
+"""
+
+
+class ProxyPlanAttributes(BaseModel):
+    gen_id: int | None = None
+    ndl_id: int | None = None
+    prodcatg_id: int | None = None
+    gen_ids: list[int] = Field(default_factory=list)
+    ndl_ids: list[int] = Field(default_factory=list)
+    prodcatg_ids: list[int] = Field(default_factory=list)
+    enrichment_status: str = "not_found"
 
 
 def _normalize_column_name(column: str) -> str:
@@ -162,6 +186,76 @@ def _normalize_proxy_code_value(proxy_code: str | None) -> str | None:
 
     normalized_proxy_code = str(proxy_code).strip().upper()
     return normalized_proxy_code or None
+
+
+def _to_optional_plan_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return int(value)
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        return int(cleaned)
+    return int(value)
+
+
+def _sorted_unique_ints(values: list[int | None]) -> list[int]:
+    return sorted({value for value in values if value is not None})
+
+
+def get_proxy_plan_attributes(pxitem_code: str) -> ProxyPlanAttributes:
+    """Fetch downstream plan attributes for one proxy code via the authoritative join path."""
+    normalized_pxitem_code = _normalize_proxy_code_value(pxitem_code)
+    if normalized_pxitem_code is None:
+        return ProxyPlanAttributes(enrichment_status="not_found")
+
+    connection = get_connection()
+    if connection is None:
+        logger.warning(
+            "Oracle connection unavailable while enriching proxy code '%s'.",
+            normalized_pxitem_code,
+        )
+        return ProxyPlanAttributes(enrichment_status="not_found")
+
+    try:
+        cursor = connection.cursor()
+        try:
+            cursor.execute(_PROXY_PLAN_ATTRIBUTES_SQL, {"pxitem_code": normalized_pxitem_code})
+            rows = cursor.fetchall()
+        finally:
+            cursor.close()
+    finally:
+        connection.close()
+
+    if not rows:
+        return ProxyPlanAttributes(enrichment_status="not_found")
+
+    gen_ids = _sorted_unique_ints([_to_optional_plan_int(row[0]) for row in rows])
+    ndl_ids = _sorted_unique_ints([_to_optional_plan_int(row[1]) for row in rows])
+    prodcatg_ids = _sorted_unique_ints([_to_optional_plan_int(row[2]) for row in rows])
+
+    gen_id = gen_ids[0] if len(gen_ids) == 1 else None
+    ndl_id = ndl_ids[0] if len(ndl_ids) == 1 else None
+    prodcatg_id = prodcatg_ids[0] if len(prodcatg_ids) == 1 else None
+
+    if len(gen_ids) > 1:
+        enrichment_status = "ambiguous_gen_id"
+    elif len(gen_ids) == 1:
+        enrichment_status = "accepted"
+    else:
+        enrichment_status = "not_found"
+
+    return ProxyPlanAttributes(
+        gen_id=gen_id,
+        ndl_id=ndl_id,
+        prodcatg_id=prodcatg_id,
+        gen_ids=gen_ids,
+        ndl_ids=ndl_ids,
+        prodcatg_ids=prodcatg_ids,
+        enrichment_status=enrichment_status,
+    )
 
 
 def _build_proxy_item(

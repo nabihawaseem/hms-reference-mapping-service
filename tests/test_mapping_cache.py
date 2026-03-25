@@ -18,6 +18,7 @@ from pipeline.mapping_cache import (
 )
 from pipeline.matcher import match_rows
 from pipeline.parser import parse_description
+from pipeline.proxy_loader import ProxyPlanAttributes
 
 
 def _make_source_row(row_id: str, description: str) -> ParsedSourceRow:
@@ -153,6 +154,9 @@ class MappingCacheTests(unittest.TestCase):
         ), patch(
             "pipeline.matcher.retrieve_candidates_for_source",
             side_effect=AssertionError("family stage should not run for cache hits"),
+        ), patch(
+            "pipeline.matcher.get_proxy_plan_attributes",
+            return_value=ProxyPlanAttributes(enrichment_status="not_found"),
         ):
             match_result = match_rows([source_row], proxy_items)[0]
 
@@ -192,7 +196,10 @@ class MappingCacheTests(unittest.TestCase):
             lookup_by_description={},
         )
 
-        with patch("pipeline.matcher.load_mapping_cache", return_value=cache):
+        with patch("pipeline.matcher.load_mapping_cache", return_value=cache), patch(
+            "pipeline.matcher.get_proxy_plan_attributes",
+            return_value=ProxyPlanAttributes(enrichment_status="not_found"),
+        ):
             match_result = match_rows([source_row], proxy_items)[0]
 
         self.assertEqual(match_result.status, "matched")

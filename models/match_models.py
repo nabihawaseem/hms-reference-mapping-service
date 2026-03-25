@@ -25,6 +25,15 @@ class MatchResult(BaseModel):
     score_gap: float | None = None
     reason: str
     top_candidates: list[MatchCandidate] = Field(default_factory=list)
+    gen_id: int | None = None
+    ndl_id: int | None = None
+    prodcatg_id: int | None = None
+    gen_ids: list[int] = Field(default_factory=list)
+    ndl_ids: list[int] = Field(default_factory=list)
+    prodcatg_ids: list[int] = Field(default_factory=list)
+    enrichment_attempted: bool = False
+    enrichment_status: str = "not_attempted"
+    enrichment_pxitem_code: str | None = None
     debug_fields: dict[str, Any] = Field(default_factory=dict)
 
 

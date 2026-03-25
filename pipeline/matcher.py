@@ -16,7 +16,11 @@ from pipeline.mapping_cache import (
     lookup_cached_mapping,
     normalize_cache_description,
 )
-from pipeline.proxy_loader import find_proxy_item_by_code
+from pipeline.proxy_loader import (
+    ProxyPlanAttributes,
+    find_proxy_item_by_code,
+    get_proxy_plan_attributes,
+)
 from utils.decorators import log_step, time_execution
 from utils.logger import get_logger
 
@@ -559,6 +563,120 @@ def _build_stage_result(
     )
 
 
+def _enrichment_debug_fields(
+    *,
+    attempted: bool,
+    status: str,
+    gen_ids: list[int],
+    ndl_ids: list[int],
+    prodcatg_ids: list[int],
+    pxitem_code: str | None,
+) -> dict[str, Any]:
+    return {
+        "enrichment_attempted": attempted,
+        "enrichment_status": status,
+        "enrichment_gen_ids": list(gen_ids),
+        "enrichment_ndl_ids": list(ndl_ids),
+        "enrichment_prodcatg_ids": list(prodcatg_ids),
+        "enrichment_pxitem_code": pxitem_code,
+    }
+
+
+def _apply_proxy_plan_enrichment(
+    match_result: MatchResult,
+    *,
+    proxy_lookup: dict[int, ProxyItem],
+    enrichment_cache: dict[str, ProxyPlanAttributes],
+) -> MatchResult:
+    if match_result.status != "matched" or match_result.selected_proxy is None:
+        debug_fields = {
+            **match_result.debug_fields,
+            **_enrichment_debug_fields(
+                attempted=False,
+                status="not_attempted",
+                gen_ids=[],
+                ndl_ids=[],
+                prodcatg_ids=[],
+                pxitem_code=None,
+            ),
+        }
+        return match_result.model_copy(
+            update={
+                "gen_id": None,
+                "ndl_id": None,
+                "prodcatg_id": None,
+                "gen_ids": [],
+                "ndl_ids": [],
+                "prodcatg_ids": [],
+                "enrichment_attempted": False,
+                "enrichment_status": "not_attempted",
+                "enrichment_pxitem_code": None,
+                "debug_fields": debug_fields,
+            }
+        )
+
+    selected_proxy = proxy_lookup.get(match_result.selected_proxy)
+    pxitem_code = selected_proxy.proxy_code if selected_proxy is not None else None
+    if not pxitem_code:
+        debug_fields = {
+            **match_result.debug_fields,
+            **_enrichment_debug_fields(
+                attempted=False,
+                status="not_found",
+                gen_ids=[],
+                ndl_ids=[],
+                prodcatg_ids=[],
+                pxitem_code=None,
+            ),
+        }
+        return match_result.model_copy(
+            update={
+                "gen_id": None,
+                "ndl_id": None,
+                "prodcatg_id": None,
+                "gen_ids": [],
+                "ndl_ids": [],
+                "prodcatg_ids": [],
+                "enrichment_attempted": False,
+                "enrichment_status": "not_found",
+                "enrichment_pxitem_code": None,
+                "debug_fields": debug_fields,
+            }
+        )
+
+    normalized_pxitem_code = pxitem_code.strip().upper()
+    attributes = enrichment_cache.get(normalized_pxitem_code)
+    if attributes is None:
+        attributes = get_proxy_plan_attributes(normalized_pxitem_code)
+        enrichment_cache[normalized_pxitem_code] = attributes
+
+    debug_fields = {
+        **match_result.debug_fields,
+        **_enrichment_debug_fields(
+            attempted=True,
+            status=attributes.enrichment_status,
+            gen_ids=attributes.gen_ids,
+            ndl_ids=attributes.ndl_ids,
+            prodcatg_ids=attributes.prodcatg_ids,
+            pxitem_code=normalized_pxitem_code,
+        ),
+    }
+    return match_result.model_copy(
+        update={
+            "gen_id": attributes.gen_id,
+            "ndl_id": attributes.ndl_id,
+            "prodcatg_id": attributes.prodcatg_id,
+            "gen_ids": list(attributes.gen_ids),
+            "ndl_ids": list(attributes.ndl_ids),
+            "prodcatg_ids": list(attributes.prodcatg_ids),
+            "enrichment_attempted": True,
+            "enrichment_status": attributes.enrichment_status,
+            "enrichment_pxitem_code": normalized_pxitem_code,
+            "debug_fields": debug_fields,
+        }
+    )
+
+
 @time_execution
 @log_step
 def match_rows(
@@ -594,6 +712,8 @@ def match_rows(
         )
 
     candidate_index = None
+    proxy_lookup = {proxy_item.proxy_id: proxy_item for proxy_item in proxy_records}
+    enrichment_cache: dict[str, ProxyPlanAttributes] = {}
     thresholds = _load_thresholds()
     default_autoselect_threshold = float(
         thresholds.get("high_score_autoselect_threshold", _DEFAULT_AUTOSELECT_THRESHOLD)
@@ -654,28 +774,33 @@ def match_rows(
                 missing_attributes=[],
                 conflicting_attributes=[],
             )
+            stage_result = _build_stage_result(
+                source_row,
+                status="matched",
+                decision_stage="cache_match",
+                match_type="cache_match",
+                selected_proxy=selected_proxy.proxy_id,
+                confidence=1.0,
+                reason="cache_match",
+                top_candidates=[cached_candidate],
+                debug_fields={
+                    **row_cache_debug_fields,
+                    **_decision_diagnostics(
+                        [cached_candidate],
+                        auto_selected_by_high_score_rule=False,
+                        review_reason="existing_rule",
+                    ),
+                    "cache_source": "mapped_data.json",
+                    "matched_pdf_description": cached_mapping.pdf_description,
+                    "matched_hms_description": cached_mapping.hms_description,
+                    "proxy_code": cached_mapping.proxy_code,
+                },
+            )
             results.append(
-                _build_stage_result(
-                    source_row,
-                    status="matched",
-                    decision_stage="cache_match",
-                    match_type="cache_match",
-                    selected_proxy=selected_proxy.proxy_id,
-                    confidence=1.0,
-                    reason="cache_match",
-                    top_candidates=[cached_candidate],
-                    debug_fields={
-                        **row_cache_debug_fields,
-                        **_decision_diagnostics(
-                            [cached_candidate],
-                            auto_selected_by_high_score_rule=False,
-                            review_reason="existing_rule",
-                        ),
-                        "cache_source": "mapped_data.json",
-                        "matched_pdf_description": cached_mapping.pdf_description,
-                        "matched_hms_description": cached_mapping.hms_description,
-                        "proxy_code": cached_mapping.proxy_code,
-                    },
+                _apply_proxy_plan_enrichment(
+                    stage_result,
+                    proxy_lookup=proxy_lookup,
+                    enrichment_cache=enrichment_cache,
                 )
             )
             continue
@@ -683,23 +808,28 @@ def match_rows(
         exact_proxies = exact_match(source_row, proxy_records)
         if exact_proxies:
             exact_candidates = _build_exact_match_candidates(source_row, exact_proxies)
+            stage_result = _build_stage_result(
+                source_row,
+                status="matched",
+                decision_stage="exact_match",
+                selected_proxy=exact_candidates[0].proxy_id,
+                confidence=1.0,
+                reason="exact_match",
+                top_candidates=exact_candidates,
+                debug_fields={
+                    **row_cache_debug_fields,
+                    **_decision_diagnostics(
+                        exact_candidates,
+                        auto_selected_by_high_score_rule=False,
+                        review_reason="existing_rule",
+                    ),
+                },
+            )
             results.append(
-                _build_stage_result(
-                    source_row,
-                    status="matched",
-                    decision_stage="exact_match",
-                    selected_proxy=exact_candidates[0].proxy_id,
-                    confidence=1.0,
-                    reason="exact_match",
-                    top_candidates=exact_candidates,
-                    debug_fields={
-                        **row_cache_debug_fields,
-                        **_decision_diagnostics(
-                            exact_candidates,
-                            auto_selected_by_high_score_rule=False,
-                            review_reason="existing_rule",
-                        ),
-                    },
+                _apply_proxy_plan_enrichment(
+                    stage_result,
+                    proxy_lookup=proxy_lookup,
+                    enrichment_cache=enrichment_cache,
                 )
             )
             continue
@@ -711,19 +841,24 @@ def match_rows(
             threshold=direct_accept_threshold,
         )
         if should_auto_select_direct:
+            stage_result = _build_stage_result(
+                source_row,
+                status="matched",
+                decision_stage="direct_match",
+                selected_proxy=direct_candidates[0].proxy_id,
+                confidence=direct_candidates[0].score,
+                reason="direct_match",
+                top_candidates=direct_candidates,
+                debug_fields={
+                    **row_cache_debug_fields,
+                    **direct_decision_debug,
+                },
+            )
             results.append(
-                _build_stage_result(
-                    source_row,
-                    status="matched",
-                    decision_stage="direct_match",
-                    selected_proxy=direct_candidates[0].proxy_id,
-                    confidence=direct_candidates[0].score,
-                    reason="direct_match",
-                    top_candidates=direct_candidates,
-                    debug_fields={
-                        **row_cache_debug_fields,
-                        **direct_decision_debug,
-                    },
+                _apply_proxy_plan_enrichment(
+                    stage_result,
+                    proxy_lookup=proxy_lookup,
+                    enrichment_cache=enrichment_cache,
                 )
             )
             continue
@@ -733,23 +868,28 @@ def match_rows(
         retrieval_result = retrieve_candidates_for_source(source_row, candidate_index)
         retrieved_proxies = retrieval_result.candidates
         if not retrieved_proxies:
+            stage_result = _build_stage_result(
+                source_row,
+                status="review",
+                decision_stage="review_after_family",
+                selected_proxy=None,
+                confidence=0.0,
+                reason="review_after_family",
+                top_candidates=[],
+                debug_fields={
+                    **row_cache_debug_fields,
+                    **_decision_diagnostics(
+                        [],
+                        auto_selected_by_high_score_rule=False,
+                        review_reason="no_candidates",
+                    ),
+                },
+            )
             results.append(
-                _build_stage_result(
-                    source_row,
-                    status="review",
-                    decision_stage="review_after_family",
-                    selected_proxy=None,
-                    confidence=0.0,
-                    reason="review_after_family",
-                    top_candidates=[],
-                    debug_fields={
-                        **row_cache_debug_fields,
-                        **_decision_diagnostics(
-                            [],
-                            auto_selected_by_high_score_rule=False,
-                            review_reason="no_candidates",
-                        ),
-                    },
+                _apply_proxy_plan_enrichment(
+                    stage_result,
+                    proxy_lookup=proxy_lookup,
+                    enrichment_cache=enrichment_cache,
                 )
             )
             continue
@@ -761,36 +901,46 @@ def match_rows(
         )
         top_family_candidate = family_candidates[0]
         if should_auto_select_family:
-            results.append(
-                _build_stage_result(
-                    source_row,
-                    status="matched",
-                    decision_stage="family_match",
-                    selected_proxy=top_family_candidate.proxy_id,
-                    confidence=top_family_candidate.score,
-                    reason="family_match",
-                    top_candidates=family_candidates,
-                    debug_fields={
-                        **row_cache_debug_fields,
-                        **family_decision_debug,
-                    },
-                )
-            )
-            continue
-
-        results.append(
-            _build_stage_result(
+            stage_result = _build_stage_result(
                 source_row,
-                status="review",
-                decision_stage="review_after_family",
+                status="matched",
+                decision_stage="family_match",
                 selected_proxy=top_family_candidate.proxy_id,
                 confidence=top_family_candidate.score,
-                reason="review_after_family",
+                reason="family_match",
                 top_candidates=family_candidates,
                 debug_fields={
                     **row_cache_debug_fields,
                     **family_decision_debug,
                 },
+            )
+            results.append(
+                _apply_proxy_plan_enrichment(
+                    stage_result,
+                    proxy_lookup=proxy_lookup,
+                    enrichment_cache=enrichment_cache,
+                )
+            )
+            continue
+
+        stage_result = _build_stage_result(
+            source_row,
+            status="review",
+            decision_stage="review_after_family",
+            selected_proxy=top_family_candidate.proxy_id,
+            confidence=top_family_candidate.score,
+            reason="review_after_family",
+            top_candidates=family_candidates,
+            debug_fields={
+                **row_cache_debug_fields,
+                **family_decision_debug,
+            },
+        )
+        results.append(
+            _apply_proxy_plan_enrichment(
+                stage_result,
+                proxy_lookup=proxy_lookup,
+                enrichment_cache=enrichment_cache,
             )
         )
 
