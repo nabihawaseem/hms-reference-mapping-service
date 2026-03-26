@@ -1,7 +1,10 @@
 {
   "high_score_autoselect_threshold": 0.85,
-  "direct_accept_threshold": 0.85,
-  "family_accept_threshold": 0.9,
+  "direct_accept_threshold": 0.84,
+  "family_accept_threshold": 0.88,
+  "single_candidate_min_score": 0.65,
+  "gap_autoselect_min_score": 0.8,
+  "gap_autoselect_min_gap": 0.08,
   "review": 0.6,
   "reject": 0.3
 }

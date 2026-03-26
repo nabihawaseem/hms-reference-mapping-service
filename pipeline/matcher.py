@@ -28,7 +28,9 @@ _SCORING_RULES_PATH = Path(__file__).resolve().parents[1] / "config" / "scoring_
 _THRESHOLDS_PATH = Path(__file__).resolve().parents[1] / "config" / "thresholds.json"
 _CLUSTER_ATTRIBUTES = ("pack_size", "segment", "length_category")
 _DEFAULT_AUTOSELECT_THRESHOLD = 0.8
-_DECISION_RULE_VERSION = "high_score_autoselect_v1"
+_DECISION_RULE_VERSION = "high_score_autoselect_v2"
+_SINGLE_CANDIDATE_RULE_VERSION = "single_candidate_no_conflicts_v2"
+_GAP_RULE_VERSION = "score_gap_no_conflicts_v1"
 _STRONG_IDENTITY_TOKENS = {
     "ARCH",
     "CUSHION",
@@ -81,8 +83,11 @@ _FAMILY_REFINEMENT_IDENTITY_TOKENS = {
 _IDENTITY_EQUIVALENCE_GROUPS = (
     {"MEN", "MENS"},
     {"WOMEN", "WOMENS", "LADIES"},
-    {"BOY", "BOYS"},
-    {"GIRL", "GIRLS"},
+    {"BOY", "BOYS", "GIRL", "GIRLS", "KID", "KIDS"},
+)
+_SOFT_LENGTH_CATEGORY_EQUIVALENCE_GROUPS = (
+    {"TRAINER", "TRAINER LINER"},
+    {"TRAINER LINER", "LINER"},
 )
 _CACHE_DEBUG_SAMPLE_LIMIT = 5
 
@@ -220,6 +225,109 @@ def _expand_identity_equivalents(tokens: set[str]) -> set[str]:
     return expanded_tokens
 
 
+def _segments_equivalent(source_segment: str, proxy_segment: str) -> bool:
+    normalized_source = _normalize_identity_token(source_segment)
+    normalized_proxy = _normalize_identity_token(proxy_segment)
+    if not normalized_source or not normalized_proxy:
+        return False
+    return normalized_proxy in _expand_identity_equivalents({normalized_source})
+
+
+def _source_has_boys_girls_abbreviation(raw_description: str | None) -> bool:
+    if raw_description is None:
+        return False
+    return bool(re.search(r"\b(?:BS|GS)\b", str(raw_description).upper()))
+
+
+def _length_categories_soft_equivalent(
+    source_length_category: str,
+    proxy_length_category: str,
+) -> bool:
+    normalized_source = _normalize_identity_token(source_length_category)
+    normalized_proxy = _normalize_identity_token(proxy_length_category)
+    if not normalized_source or not normalized_proxy:
+        return False
+    if normalized_source == normalized_proxy:
+        return True
+
+    for group in _SOFT_LENGTH_CATEGORY_EQUIVALENCE_GROUPS:
+        normalized_group = {_normalize_identity_token(item) for item in group}
+        if normalized_source in normalized_group and normalized_proxy in normalized_group:
+            return True
+    return False
+
+
+def _evaluate_single_candidate_autoselect(
+    candidates: list[MatchCandidate],
+    *,
+    min_score: float,
+) -> tuple[bool, dict[str, Any]]:
+    diagnostics: dict[str, Any] = {
+        "auto_selected_by_single_candidate_rule": False,
+        "single_candidate_rule_version": _SINGLE_CANDIDATE_RULE_VERSION,
+        "single_candidate_min_score": min_score,
+    }
+    if len(candidates) != 1:
+        diagnostics["single_candidate_auto_select_reason"] = "candidate_count_not_one"
+        return False, diagnostics
+
+    top_candidate = candidates[0]
+    if top_candidate.conflicting_attributes:
+        diagnostics["single_candidate_auto_select_reason"] = "hard_conflicts_present"
+        diagnostics["single_candidate_hard_conflicts"] = list(top_candidate.conflicting_attributes)
+        return False, diagnostics
+
+    if top_candidate.score < min_score:
+        diagnostics["single_candidate_auto_select_reason"] = "below_min_score"
+        diagnostics["single_candidate_hard_conflicts"] = []
+        return False, diagnostics
+
+    diagnostics["auto_selected_by_single_candidate_rule"] = True
+    diagnostics["single_candidate_auto_select_reason"] = "single_candidate_no_hard_conflicts"
+    diagnostics["single_candidate_hard_conflicts"] = []
+    return True, diagnostics
+
+
+def _evaluate_gap_autoselect(
+    candidates: list[MatchCandidate],
+    *,
+    min_score: float,
+    min_gap: float,
+) -> tuple[bool, dict[str, Any]]:
+    diagnostics: dict[str, Any] = {
+        "auto_selected_by_gap_rule": False,
+        "gap_rule_version": _GAP_RULE_VERSION,
+        "gap_autoselect_min_score": min_score,
+        "gap_autoselect_min_gap": min_gap,
+    }
+    if len(candidates) < 2:
+        diagnostics["gap_auto_select_reason"] = "not_enough_candidates"
+        return False, diagnostics
+    if _top_score_tied(candidates):
+        diagnostics["gap_auto_select_reason"] = "tied_top_score"
+        return False, diagnostics
+
+    top_candidate = candidates[0]
+    second_candidate = candidates[1]
+    score_gap = round(top_candidate.score - second_candidate.score, 4)
+    diagnostics["gap_auto_select_score_gap"] = score_gap
+    if top_candidate.score < min_score:
+        diagnostics["gap_auto_select_reason"] = "below_min_score"
+        return False, diagnostics
+    if score_gap < min_gap:
+        diagnostics["gap_auto_select_reason"] = "gap_too_small"
+        return False, diagnostics
+    if top_candidate.conflicting_attributes:
+        diagnostics["gap_auto_select_reason"] = "hard_conflicts_present"
+        diagnostics["gap_auto_select_hard_conflicts"] = list(top_candidate.conflicting_attributes)
+        return False, diagnostics
+
+    diagnostics["auto_selected_by_gap_rule"] = True
+    diagnostics["gap_auto_select_reason"] = "clear_top_candidate_no_hard_conflicts"
+    diagnostics["gap_auto_select_hard_conflicts"] = []
+    return True, diagnostics
+
+
 def _proxy_only_identity_penalty(
     source_identity_tokens: set[str],
     proxy_identity_tokens: set[str],
@@ -281,8 +389,15 @@ def cluster_filter(
 ) -> list[ProxyItem]:
     """Reduce candidate proxies using pack size, segment, and length category."""
     clustered_records = list(proxy_records)
+    source_has_segment_abbreviation = _source_has_boys_girls_abbreviation(
+        source_row.raw_description
+    )
 
     for attribute in _CLUSTER_ATTRIBUTES:
+        if attribute == "segment" and source_has_segment_abbreviation:
+            # BS/GS rows often resolve to either explicit BOYS/GIRLS or broader KIDS.
+            # Avoid narrowing to one audience bucket too early.
+            continue
         source_value = getattr(source_row, attribute)
         if not source_value:
             continue
@@ -307,6 +422,8 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
 
     length_category_weight = scoring_rules.get("length_category", 25.0)
     wearable_length_bonus = scoring_rules.get("wearable_length_bonus", 12.0)
+    length_category_soft_match_ratio = scoring_rules.get("length_category_soft_match_ratio", 0.72)
+    segment_soft_match_ratio = scoring_rules.get("segment_soft_match_ratio", 0.7)
     attribute_weights = {
         "pack_size": scoring_rules.get("pack_size", 30.0),
         "length_category": length_category_weight + wearable_length_bonus,
@@ -327,6 +444,17 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
         if source_value == proxy_value:
             raw_score += weight
             matched_attributes.append(attribute)
+            continue
+        if attribute == "segment" and _segments_equivalent(source_value, proxy_value):
+            raw_score += weight * segment_soft_match_ratio
+            matched_attributes.append("segment_soft")
+            continue
+        if attribute == "length_category" and _length_categories_soft_equivalent(
+            str(source_value),
+            str(proxy_value),
+        ):
+            raw_score += weight * length_category_soft_match_ratio
+            matched_attributes.append("length_category_soft")
             continue
 
         conflicting_attributes.append(attribute)
@@ -356,7 +484,13 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
     thermal_conflict_penalty = scoring_rules.get("thermal_conflict_penalty", 18.0)
     support_feature_conflict_penalty = scoring_rules.get("support_feature_conflict_penalty", 12.0)
     strong_wearable_mismatch_penalty = scoring_rules.get("strong_wearable_mismatch_penalty", 14.0)
+    trainer_liner_soft_identity_ratio = scoring_rules.get("trainer_liner_soft_identity_ratio", 0.5)
+    trainer_liner_soft_phrase_ratio = scoring_rules.get("trainer_liner_soft_phrase_ratio", 0.4)
     strong_identity_matches = 0
+    source_has_trainer_liner = all(token in source_identity_tokens for token in ("TRAINER", "LINER"))
+    proxy_has_trainer = "TRAINER" in proxy_identity_tokens
+    proxy_has_crew = "CREW" in proxy_identity_tokens
+    proxy_has_ankle = "ANKLE" in proxy_identity_tokens
 
     max_score += strong_identity_weight * len(source_strong_identity_tokens)
     for token in source_strong_identity_tokens:
@@ -365,6 +499,16 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
             raw_score += strong_identity_weight
             matched_attributes.append(attribute_name)
             strong_identity_matches += 1
+            continue
+
+        if (
+            token == "LINER"
+            and source_has_trainer_liner
+            and proxy_has_trainer
+            and not (proxy_has_crew or proxy_has_ankle)
+        ):
+            raw_score += strong_identity_weight * trainer_liner_soft_identity_ratio
+            matched_attributes.append("identity:LINER_soft")
             continue
 
         missing_attributes.append(attribute_name)
@@ -381,6 +525,16 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
             raw_score += strong_identity_phrase_weight
             matched_attributes.append(attribute_name)
             strong_identity_matches += 1
+            continue
+
+        if (
+            phrase == ("TRAINER", "LINER")
+            and source_has_trainer_liner
+            and proxy_has_trainer
+            and not (proxy_has_crew or proxy_has_ankle)
+        ):
+            raw_score += strong_identity_phrase_weight * trainer_liner_soft_phrase_ratio
+            matched_attributes.append("identity_phrase:TRAINER_LINER_soft")
             continue
 
         missing_attributes.append(attribute_name)
@@ -401,10 +555,7 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
 
     source_has_crew = "CREW" in source_identity_tokens
     source_has_ankle = "ANKLE" in source_identity_tokens
-    source_has_trainer_liner = all(token in source_identity_tokens for token in ("TRAINER", "LINER"))
     source_has_thermal = "THERMAL" in source_identity_tokens
-    proxy_has_crew = "CREW" in proxy_identity_tokens
-    proxy_has_ankle = "ANKLE" in proxy_identity_tokens
     proxy_has_trainer_liner = all(token in proxy_identity_tokens for token in ("TRAINER", "LINER"))
     proxy_has_thermal = "THERMAL" in proxy_identity_tokens
 
@@ -436,6 +587,10 @@ def compute_score(source_row: ParsedSourceRow, proxy_item: ProxyItem) -> MatchCa
         source_row.length_category
         and proxy_item.length_category
         and source_row.length_category != proxy_item.length_category
+        and not _length_categories_soft_equivalent(
+            source_row.length_category,
+            proxy_item.length_category,
+        )
     ):
         raw_score -= strong_wearable_mismatch_penalty
         _append_unique(conflicting_attributes, "family_conflict:length_category_mismatch")
@@ -724,9 +879,13 @@ def match_rows(
     family_accept_threshold = float(
         thresholds.get("family_accept_threshold", default_autoselect_threshold)
     )
+    single_candidate_min_score = float(thresholds.get("single_candidate_min_score", 0.65))
+    gap_autoselect_min_score = float(thresholds.get("gap_autoselect_min_score", 0.8))
+    gap_autoselect_min_gap = float(thresholds.get("gap_autoselect_min_gap", 0.08))
 
     for row_index, source_row in enumerate(source_records):
         raw_description = source_row.raw_description
+        source_has_segment_abbreviation = _source_has_boys_girls_abbreviation(raw_description)
         normalized_cache_key = normalize_cache_description(raw_description)
         cached_mapping = lookup_cached_mapping(mapping_cache, raw_description)
         cache_hit = cached_mapping is not None
@@ -736,6 +895,7 @@ def match_rows(
             "cache_lookup_key": normalized_cache_key,
             "cache_hit": cache_hit,
             "cache_loaded_path": mapping_cache.loaded_path,
+            "source_has_segment_abbreviation": source_has_segment_abbreviation,
         }
         if row_index < _CACHE_DEBUG_SAMPLE_LIMIT:
             logger.info(
@@ -840,14 +1000,33 @@ def match_rows(
             direct_candidates,
             threshold=direct_accept_threshold,
         )
-        if should_auto_select_direct:
+        should_gap_select_direct, direct_gap_debug = _evaluate_gap_autoselect(
+            direct_candidates,
+            min_score=gap_autoselect_min_score,
+            min_gap=gap_autoselect_min_gap,
+        )
+        should_single_select_direct, direct_single_debug = _evaluate_single_candidate_autoselect(
+            direct_candidates,
+            min_score=single_candidate_min_score,
+        )
+        direct_decision_debug = {
+            **direct_decision_debug,
+            **direct_gap_debug,
+            **direct_single_debug,
+        }
+        if should_auto_select_direct or should_gap_select_direct or should_single_select_direct:
+            resolved_reason = (
+                "direct_match"
+                if should_auto_select_direct
+                else ("direct_match_gap" if should_gap_select_direct else "direct_match_single_candidate")
+            )
             stage_result = _build_stage_result(
                 source_row,
                 status="matched",
                 decision_stage="direct_match",
                 selected_proxy=direct_candidates[0].proxy_id,
                 confidence=direct_candidates[0].score,
-                reason="direct_match",
+                reason=resolved_reason,
                 top_candidates=direct_candidates,
                 debug_fields={
                     **row_cache_debug_fields,
@@ -899,15 +1078,40 @@ def match_rows(
             family_candidates,
             threshold=family_accept_threshold,
         )
+        should_gap_select_family, family_gap_debug = _evaluate_gap_autoselect(
+            family_candidates,
+            min_score=gap_autoselect_min_score,
+            min_gap=gap_autoselect_min_gap,
+        )
+        should_single_select_family, family_single_candidate_debug = (
+            _evaluate_single_candidate_autoselect(
+                family_candidates,
+                min_score=single_candidate_min_score,
+            )
+        )
+        family_decision_debug = {
+            **family_decision_debug,
+            **family_gap_debug,
+            **family_single_candidate_debug,
+        }
         top_family_candidate = family_candidates[0]
-        if should_auto_select_family:
+        if should_auto_select_family or should_gap_select_family or should_single_select_family:
+            resolved_reason = (
+                "family_match"
+                if should_auto_select_family
+                else (
+                    "family_match_gap"
+                    if should_gap_select_family
+                    else "family_match_single_candidate"
+                )
+            )
             stage_result = _build_stage_result(
                 source_row,
                 status="matched",
                 decision_stage="family_match",
                 selected_proxy=top_family_candidate.proxy_id,
                 confidence=top_family_candidate.score,
-                reason="family_match",
+                reason=resolved_reason,
                 top_candidates=family_candidates,
                 debug_fields={
                     **row_cache_debug_fields,

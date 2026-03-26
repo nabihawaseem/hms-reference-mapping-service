@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import combinations
+import re
 from typing import Any
 
 from models.proxy_models import ProxyItem
@@ -43,6 +44,12 @@ def _normalize_key(value: str | None) -> str | None:
         return None
     normalized = str(value).strip().upper()
     return normalized or None
+
+
+def _source_has_boys_girls_abbreviation(raw_description: str | None) -> bool:
+    if raw_description is None:
+        return False
+    return bool(re.search(r"\b(?:BS|GS)\b", str(raw_description).upper()))
 
 
 def _add_posting(index: dict[str, list[int]], key: str | None, proxy_id: int) -> None:
@@ -187,6 +194,10 @@ def retrieve_candidates_for_source(
     diagnostics: dict[str, Any] = {
         "row_id": source_row.row_id,
     }
+    source_has_segment_abbreviation = _source_has_boys_girls_abbreviation(
+        source_row.raw_description
+    )
+    diagnostics["source_has_segment_abbreviation"] = source_has_segment_abbreviation
 
     source_family_signature = _normalize_key(source_row.family_signature)
     family_ids = (
@@ -216,6 +227,8 @@ def retrieve_candidates_for_source(
         ("length_category", source_row.length_category, candidate_index.length_category_index),
     )
     for field_name, raw_value, index_map in structured_field_values:
+        if field_name == "segment" and source_has_segment_abbreviation:
+            continue
         normalized_value = _normalize_key(raw_value)
         if normalized_value is None:
             continue

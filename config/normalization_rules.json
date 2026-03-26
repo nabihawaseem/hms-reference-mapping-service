@@ -5,6 +5,10 @@
     "AS": "ANKLE",
     "TL": "TRAINER LINER",
     "QTR": "QUARTER",
+    "BS": "BOYS",
+    "GS": "GIRLS",
+    "STRIP": "STRIPE",
+    "STRIPED": "STRIPE",
     "LOWCUT": "LOW CUT",
     "PPK": "PK"
   }
