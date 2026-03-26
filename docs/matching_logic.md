@@ -1,166 +1,191 @@
 # Matching Logic
 
-## Matching Strategy
-The matcher is deterministic and stage-based. Every source row follows the same sequence:
+## Core behavior
 
-1. exact canonical comparison
-2. direct clustered scoring
-3. family retrieval and rescoring
-4. review if the result is still not trustworthy
+Matching is implemented in `pipeline/matcher.py` and is fully deterministic.
+Each source row is evaluated in fixed stage order with explicit diagnostics.
 
-This logic is implemented in `pipeline/matcher.py`.
+## Stage order per row
 
-## Exact Match Logic
-- `exact_match()` compares `source_row.canonical_description` to every proxy item's `canonical_description`.
-- A match is exact only when the strings are identical after parsing and normalization.
-- If one or more exact matches exist:
-  - candidates are wrapped with score `1.0`
-  - candidates are ranked deterministically
-  - the first candidate is selected
-  - the final result is `status="matched"` and `decision_stage="exact_match"`
+### Stage 0: mapping cache lookup
 
-## Candidate Reduction Before Scoring
+- Input key: normalized `ParsedSourceRow.raw_description`
+- Source: `data/mapped_data.json` via `pipeline.mapping_cache`
+- On hit:
+  - resolve `proxy_code` to loaded proxy item (`find_proxy_item_by_code`)
+  - return:
+    - `status="matched"`
+    - `decision_stage="cache_match"`
+    - `confidence=1.0`
+    - single top candidate (`score=1.0`)
+- If mapped proxy code is missing from loaded proxy records, matcher raises `ValueError`.
 
-### Cluster Filtering
-- `cluster_filter()` starts with the full proxy list.
-- It tries to narrow that list using the source row's:
+### Stage 1: exact match
+
+- `exact_match(source_row, proxy_records)` compares canonical descriptions.
+- On hit:
+  - build exact candidates
+  - deterministic ranking
+  - select rank 1
+  - `decision_stage="exact_match"`, `reason="exact_match"`
+
+### Stage 2: direct match
+
+- Candidate reduction by `cluster_filter()` using:
   - `pack_size`
   - `segment`
   - `length_category`
-- Each filter is applied only if the source row has a value.
-- A filter only replaces the working candidate set when it returns at least one proxy.
-- This avoids emptying the candidate list just because a proxy field is sparse or missing.
+- Special handling:
+  - if raw description contains `BS`/`GS`, segment narrowing is skipped
+- Candidates are scored (`compute_score`) and ranked (`rank_candidates`).
+- Auto-select checks:
+  - high-score rule
+  - score-gap rule
+  - single-candidate no-conflict rule
 
-### Family Retrieval Fallback
-- If direct scoring does not auto-accept a match, the matcher uses `pipeline.candidate_retriever`.
-- The retrieval index stores postings for:
-  - `family_signature`
-  - `pack_size`
-  - `segment`
-  - `length_category`
-  - `identity_tokens`
-  - `retrieval_keys`
-- Retrieval order is:
-  1. exact `family_signature`
-  2. intersection of structured fields, then single structured fields
-  3. `retrieval_keys` and `identity_tokens`
-- Only the retrieved subset is scored in the family stage.
+### Stage 3: family retrieval + family match
 
-## Weighted Scoring
-`compute_score()` compares one source row to one proxy item and returns a `MatchCandidate`.
+- Build/reuse candidate index from proxy items.
+- Retrieve focused candidates (`retrieve_candidates_for_source`) in order:
+  1. exact family signature
+  2. structured-field intersections (or single structured field)
+  3. retrieval keys + identity tokens
+- If no retrieved candidates:
+  - row goes to review with no candidates
+- Else:
+  - score + rank retrieved set
+  - apply same three auto-select checks
+  - matched or review outcome
 
-### Base attribute weights
-- `pack_size`: 30
-- `length_category`: 25
-- wearable length bonus: 12
-- effective length contribution: 37
-- `segment`: 20
-- `color`: 5
-- `feature`: 10 for each extracted feature
+### Stage 4: enrichment
 
-The first values come from `config/scoring_rules.json` plus the in-code default for the wearable length bonus.
+After any matched outcome with selected proxy:
 
-### Strong identity logic
-The scorer adds extra value when the proxy preserves strong wearable identity terms in the source row:
+- resolve selected proxy code
+- query `get_proxy_plan_attributes(pxitem_code)`
+- write fields into `MatchResult`:
+  - `gen_id`, `ndl_id`, `prodcatg_id`
+  - `gen_ids`, `ndl_ids`, `prodcatg_ids`
+  - `enrichment_attempted`, `enrichment_status`, `enrichment_pxitem_code`
+- enrichment responses are cached per normalized proxy code inside one `match_rows` call.
 
-- `strong_identity`: 16 per token
-- `strong_identity_phrase`: 24 for phrase matches such as `TRAINER LINER`
-- `strong_identity_compound`: 14 when multiple strong identity tokens are preserved together
+## Scoring model (`compute_score`)
 
-Strong identity tokens currently include:
-- `ARCH`
-- `CUSHION`
-- `THERMAL`
-- `CORE`
-- `CREW`
-- `TRAINER`
-- `ANKLE`
-- `LINER`
-- `QUARTER`
-
-### Token overlap
-- `token_overlap` in config is `2`.
-- The code halves this value before use, so overlap contributes `1.0` per overlapping source token.
-- Token overlap is intentionally a small tie-breaker compared with structured attributes.
-
-## Conflict and Penalty Logic
-The scorer also subtracts points when the proxy disagrees with important identity signals.
-
-### Missing or conflicting identity
-- Missing strong identity terms reduce score and add entries to `conflicting_attributes`.
-- If the source contains strong identity terms and none are preserved, the scorer adds `identity_family_mismatch`.
-
-### Wearable-family conflicts
-The scorer applies explicit penalties for mismatches such as:
-- `crew_vs_trainer_or_ankle`
-- `ankle_vs_trainer_liner`
-- `trainer_liner_vs_crew_or_ankle`
-- `length_category_mismatch`
-- `thermal_missing`
-- `arch_missing`
-- `cushion_missing`
-
-### Proxy-only identity penalties
-- A proxy is penalized when it introduces identity tokens the source never expressed.
-- Current configured penalties are:
-  - audience token penalty: 8
-  - merchandising token penalty: 6
-  - refinement token penalty: 4
-  - total cap: 18
-- This is what stops overspecified proxies from beating a simpler but more faithful proxy.
-
-## Confidence Calculation
-- `raw_score` grows with matches and shrinks with conflicts.
-- `max_score` is the score the candidate could have achieved for the available source signals.
-- Final confidence is:
+Scores are normalized ratio:
 
 ```text
-confidence = clamp(raw_score / max_score, 0.0, 1.0)
+score = clamp(raw_score / max_score, 0.0, 1.0)
 ```
 
-- The result is rounded to four decimals.
-- `rank_candidates()` then sorts candidates by:
-  1. higher score
-  2. fewer conflicts
-  3. more matched attributes
-  4. lower `proxy_id`
-- Only the top 3 candidates are kept.
+Rounded to 4 decimals.
 
-## Thresholds
-The project loads `config/thresholds.json` at runtime.
+### Attribute contributions
 
-### Live thresholds
+- Structured attributes:
+  - `pack_size`, `segment`, `length_category`, `color`
+- `length_category` gets base weight + wearable bonus.
+- Soft equivalence support:
+  - segment groups (e.g. `BOYS` and `KIDS`)
+  - length groups (`TRAINER`, `TRAINER LINER`, `LINER`)
+- Features:
+  - each source feature contributes weight if found on proxy.
+
+### Identity contributions and penalties
+
+Strong identity tokens:
+
+- `ARCH`, `CUSHION`, `THERMAL`, `CORE`, `CREW`, `TRAINER`, `ANKLE`, `LINER`, `QUARTER`
+
+Additional scoring logic:
+
+- token-level strong identity rewards
+- phrase reward for `TRAINER LINER`
+- compound reward when multiple strong tokens align
+- soft handling for `TRAINER LINER` vs `TRAINER` without crew/ankle conflict
+
+Conflict penalties include:
+
+- missing strong identity penalties
+- family mismatch penalties:
+  - `crew_vs_trainer_or_ankle`
+  - `ankle_vs_trainer_liner`
+  - `trainer_liner_vs_crew_or_ankle`
+  - `length_category_mismatch`
+  - `thermal_missing`
+  - `arch_missing`
+  - `cushion_missing`
+- proxy-only identity penalties by category:
+  - audience
+  - merchandising
+  - refinement
+  - capped by configured max
+
+Token overlap is added as low-weight tie-breaker.
+
+## Candidate ranking
+
+`rank_candidates()` sorts by:
+
+1. higher score
+2. fewer conflicts
+3. more matched attributes
+4. lower proxy ID
+
+Only top 3 candidates are retained.
+
+## Auto-select rules
+
+### High-score rule
+
+- Requires:
+  - non-empty candidates
+  - no tie for top score
+  - top score strictly `>` threshold
+
+Thresholds:
+
+- direct stage: `direct_accept_threshold`
+- family stage: `family_accept_threshold`
+
+### Gap rule
+
+- Requires:
+  - at least 2 candidates
+  - no top tie
+  - top score >= `gap_autoselect_min_score`
+  - top-second gap >= `gap_autoselect_min_gap`
+  - no hard conflicts on top candidate
+
+### Single-candidate rule
+
+- Requires:
+  - exactly one candidate
+  - score >= `single_candidate_min_score`
+  - no hard conflicts
+
+## Active thresholds (`config/thresholds.json`)
+
 - `high_score_autoselect_threshold = 0.85` (fallback default)
-- `direct_accept_threshold = 0.85`
-- `family_accept_threshold = 0.9`
+- `direct_accept_threshold = 0.84`
+- `family_accept_threshold = 0.88`
+- `single_candidate_min_score = 0.65`
+- `gap_autoselect_min_score = 0.8`
+- `gap_autoselect_min_gap = 0.08`
 
-### Config values not currently used
-- `review = 0.6`
-- `reject = 0.3`
+Present but not used for branching:
 
-These values exist in config, but `match_rows()` does not currently branch on them.
-
-## Final Decision Logic
-
-### `matched`
-- Exact match found
-- or direct-stage top candidate score is `> direct_accept_threshold` with no tied top score
-- or family-stage top candidate score is `> family_accept_threshold` with no tied top score
-
-### `review`
-- No candidate was retrieved for the family stage
-- or the best candidate stayed at/below the stage acceptance threshold
-- or top candidates are tied at the same best score
-
-### Not currently produced
+- `review`
 - `reject`
-- `no_match`
 
-The summary model supports `no_match`, but the matcher does not currently emit it.
+## Output contract
 
-## Why Deterministic Matching Instead of ML
-- Source rows and proxy items already carry structured merch signals after parsing, so the comparison problem is explicit rather than latent.
-- The current codebase needs auditability through matched, missing, and conflicting attributes, decision stage, and score gap.
-- Unit tests in `tests/test_mapping_cache.py` and `tests/test_exception_handler_conflicts.py` validate concrete rule behavior.
-- There is no training dataset, model checkpoint, or model-serving path in the repo.
-- Manual review is already built around ranked candidates and diagnostics. Deterministic scoring fits that workflow directly.
+`MatchResult` contains:
+
+- `status`, `decision_stage`, `match_type`
+- `selected_proxy`, `confidence`, `score_gap`
+- `reason`
+- `top_candidates`
+- enrichment fields
+- `debug_fields` (cache diagnostics + decision diagnostics + enrichment diagnostics)
+
+Current emitted statuses are `matched` and `review` in this matcher path.

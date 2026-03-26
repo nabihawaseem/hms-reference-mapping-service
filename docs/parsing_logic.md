@@ -1,141 +1,150 @@
 # Parsing Logic
 
-## Scope
-Description processing is split across:
+## Parsing surface
 
-- `pipeline/ingest.py`: PDF extraction and row filtering
-- `pipeline/parser.py`: normalization, attribute extraction, and canonicalization
+Parsing behavior is split into two layers:
 
-The parser is used for both source descriptions and proxy descriptions.
+- Layout parsing: `pipeline/parsing/*` + `pipeline/ingest.py`
+- Description parsing: `pipeline/parser.py`
 
-## Normalization Rules
+The same description parser (`parse_description`) is applied to source rows and proxy rows.
 
-### Text normalization
-- Convert to uppercase.
-- Trim leading and trailing whitespace.
-- Collapse repeated whitespace to a single space.
+## 1) Layout parsing from PDF
 
-### Abbreviation expansion
-`parse_description()` applies replacements from `config/normalization_rules.json`:
+`pipeline.ingest.load_pdf()` calls `DynamicPDFTableParser.parse_pdf(file_path, page_number=1)`.
 
-- `AS -> ANKLE`
-- `TL -> TRAINER LINER`
-- `QTR -> QUARTER`
-- `LOWCUT -> LOW CUT`
-- `PPK -> PK`
+### Header detection (`pipeline/parsing/header.py`)
 
-The parser also contains built-in wearable length replacements:
+- Finds a row containing repeated `Period` tokens.
+- Builds ordered period columns (`Period N`) and total column.
+- Assigns x-boundaries to each numeric column.
+- Extracts period date tokens from a lookback band above header.
+- Produces period date metadata:
+  - raw start/end tokens
+  - normalized start/end
+  - month name and month number
+- Emits header validation flags when date tokens are missing/unparsed.
 
-- `AS -> ANKLE`
-- `TL -> TRAINER LINER`
-- `QTR -> QUARTER`
+### Row parsing (`pipeline/parsing/rows.py`)
 
-It then normalizes some phrases:
+- Clusters words into rows by y-position.
+- Separates descriptor words from numeric words by first numeric column.
+- Extracts:
+  - `dept_id` (`D\d+`)
+  - style description tokens
+  - period amounts and total
+- Handles auxiliary descriptor columns by inferring text-column starts and selecting the style column.
+- Adds per-row validation flags:
+  - `duplicate_total_value`
+  - `duplicate_amount:<period>`
 
-- `TRAINER LINERS` -> `TRAINER LINER`
-- `ANKLE SOCKS` -> `ANKLE`
-- `QUARTER SOCKS` -> `QUARTER`
-- `CREW SOCKS` -> `CREW`
+### Row and document validation (`pipeline/parsing/validation.py`)
 
-## Ingestion-Time Cleanup
-Before `parse_description()` runs, `pipeline/ingest.py` cleans the raw style text:
+- Per row:
+  - `missing_total`
+  - `total_mismatch:<sum>!=<total>`
+- Per document:
+  - compares computed totals vs grand total row
+  - emits flags like `grand_total_mismatch:<period>:...`
 
-- extracts a leading department code like `D15` into `dept_id`
-- removes trailing numeric tokens
-- removes known trailing non-style or program phrases:
+### Ingest dataframe output (`pipeline/ingest.py`)
+
+Each row includes:
+
+- `row_id`, `dept_id`, `raw_description`
+- `period_amounts` (dict)
+- `period_amount_records` (list with period/date metadata)
+- `row_total`
+- `source_y`, `source_top`, `source_bottom`
+- `validation_flags`
+
+Document model is stored in `frame.attrs["source_document"]`.
+
+## 2) Style-row filtering and cleanup
+
+`filter_style_rows()` removes non-style content before description parsing.
+
+### Header/metadata suppression
+
+Filters out rows matching patterns like:
+
+- `STYLE DESCRIPTION`
+- `GRAND TOTAL`
+- `SUPPLIER`
+- `QTYEUROPE`
+- `DEPT STYLE DESCRIPTION`
+- `AW26 SOCKS KEYLINES`
+
+### Style gate
+
+Row must contain pack-size token matching:
+
+- `\b\d+\s*(PK|PP|PPK)\b`
+
+### Cleanup transforms
+
+- Extract leading dept prefix from description (`D15 ...`).
+- Remove trailing numeric tokens.
+- Remove known trailing terms:
   - `FLATSEAM`
   - `COMFORT TOE`
   - `PRIMARK COTTON PROJECT`
   - `RECYCLED POLYESTER`
-- removes a trailing color token if the same color already appears earlier in the description
+- Remove duplicate trailing color token when color already appears earlier.
 
-This cleanup happens while the row is still plain text. It reduces parser noise early.
+## 3) Description parsing (`pipeline/parser.py`)
 
-## Attribute Extraction
+### Normalization and replacement
 
-### Pack size
-- Regex: `\b(\d+)\s*(PK|PP|PPK)\b`
-- Normalized to the `NPK` format such as `5PK`
+`parse_description(description)` does:
 
-### Color
-- First matching value from the hard-coded color list:
-  - `BLACK`, `WHITE`, `GREY`, `GRAY`, `NAVY`, `BLUE`, `RED`, `GREEN`, `BROWN`, `YELLOW`, `PURPLE`, `PINK`, `MULTI`
+1. uppercase + trim + collapse spaces
+2. config replacement map from `config/normalization_rules.json`
+3. default replacements (`AS`, `TL`, `QTR`) if not present in config
+4. phrase normalization:
+  - `TRAINER LINERS` -> `TRAINER LINER`
+  - `ANKLE SOCKS` -> `ANKLE`
+  - `QUARTER SOCKS` -> `QUARTER`
+  - `CREW SOCKS` -> `CREW`
 
-### Segment
-- First matching value from:
-  - `BABY`, `KIDS`, `BOYS`, `GIRLS`, `LADIES`, `WOMEN`, `MENS`, `MEN`
+### Structured extraction
 
-### Length category
-- First matching value from:
-  - `TRAINER LINER`, `TRAINER`, `LOW CUT`, `NO SHOW`, `KNEE HIGH`, `CREW`, `ANKLE`, `QUARTER`, `SNEAKER`, `LINER`
+- `pack_size` from `\b(\d+)\s*(PK|PP|PPK)\b` (normalized to `NPK`)
+- first matching `color`
+- first matching `segment`
+- first matching `length_category`
+- `features` from remaining tokens after consuming structured terms
 
-### Features
-- Built from the remaining tokens after removing already-used pack, color, segment, and length terms.
-- The parser excludes:
-  - digits
-  - pack tokens
-  - `SOCK`
-  - `SOCKS`
-- Features keep order and uniqueness.
+### Token grouping
 
-## Token Classification
-The parser does more than flat attribute extraction. It also splits tokens into three groups.
+- `tokens`: full tokenized normalized text
+- `identity_tokens`: strong family-defining terms
+- `variation_tokens`: weaker differentiators
+- `noise_tokens`: program/technical/noise terms
 
-### Identity tokens
-Identity tokens are the terms that define the item's family. They include:
-- structured fields such as pack size, segment, and length
-- trusted feature tokens
-- strong wearable identity terms such as `TRAINER`, `LINER`, `CREW`, `ARCH`, `CUSHION`, `THERMAL`
+Noise handling includes phrase-level suppression (e.g. `PRIMARK COTTON PROJECT`, `RECYCLED POLYESTER`), technical markers, and technical token patterns.
 
-### Variation tokens
-Variation tokens are descriptive but weaker differentiators. Color usually lands here unless it is already part of a stronger identity rule.
+### Retrieval fields
 
-### Noise tokens
-Noise tokens include:
-- program or project markers
-- technical markers
-- technical codes
-- known noise phrases such as `PRIMARK COTTON PROJECT` and `RECYCLED POLYESTER`
+- `family_signature`:
+  - combines structured values + remaining identity + color
+- `retrieval_keys`:
+  - family signature
+  - individual structured fields
+  - structured composite key
+  - identity tokens
 
-This token split is important because retrieval and matching do not treat every token equally.
+### Canonical field
 
-## Family Signature and Retrieval Keys
+- `canonical_description` is currently the normalized expanded string (no additional semantic rewrite layer).
 
-### Family signature
-- Built from:
-  - `pack_size`
-  - `segment`
-  - `length_category`
-  - identity tokens not already consumed by those fields
-  - `color`
-- Stored as a pipe-delimited string.
+## Output contract
 
-### Retrieval keys
-- Starts with the family signature.
-- Adds individual structured fields.
-- Adds a combined structured key such as `5PK|MENS|CREW` when present.
-- Adds identity tokens.
+`parse_source_records(frame)` returns `ParsedSourceRow` objects with:
 
-These fields are later used by `pipeline.candidate_retriever.py` to reduce the proxy search space.
+- original row metadata from layout parsing
+- normalized description fields
+- token groupings
+- retrieval keys and family signature
 
-## Canonical Description Generation
-- `canonical_description` is currently produced by `_build_canonical_description()`.
-- That function currently returns the expanded normalized description unchanged.
-- In practice, canonicalization today means:
-  - uppercase
-  - abbreviation-expanded
-  - whitespace-normalized
-- There is no synonym collapsing beyond the explicit replacement rules above.
-
-## Filtering Non-Style Rows
-`pipeline.ingest.filter_style_rows()` is the gate that decides whether a row should be parsed at all.
-
-### Rows removed before parsing
-- headers
-- totals
-- page metadata
-- rows without a pack-size pattern
-
-### Current implication
-- The parser is intentionally conservative.
-- If a style line does not contain a detectable pack size, it will be dropped before it reaches matching.
+These fields are the direct input for matching, retrieval, exception diagnostics, and payload export.

@@ -1,133 +1,148 @@
 # Architecture
 
-## Overview
-`run_pipeline.run()` is the backend entry point. It executes a fixed sequence:
+## Runtime entrypoints
+
+- `run_pipeline.run(file_path)`:
+  - full backend path (ingest -> parse -> proxy load -> match -> exception -> compatibility payload build)
+- `run_pipeline.run_parse_only(file_path)`:
+  - ingest + parse only
+- `app/streamlit_app.py`:
+  - UI wrapper over backend paths plus human review and downloadable payload export
+
+Both backend entrypoints return a `PipelineRunResult` with stage outputs, summary counts, and captured errors.
+
+## Backend sequence
+
+`run_pipeline.run()` executes in this order:
 
 1. `pipeline.ingest.ingest_source_data`
 2. `pipeline.parser.parse_source_records`
 3. `pipeline.proxy_loader.load_proxy_items`
 4. `pipeline.matcher.match_rows`
 5. `pipeline.exception_handler.handle_exception_rows`
-6. `pipeline.ro_builder.build_ro_payloads`
+6. `pipeline.ro_builder.build_ro_payloads` (compatibility payload list)
 
-The Streamlit UI in `app/streamlit_app.py` wraps the same backend flow, stores the `PipelineRunResult` in session state, then adds a manual review step before producing an exportable RO payload workbook.
+If any stage raises, `run()` captures one structured `PipelineError`, returns partial results accumulated so far, and does not continue remaining stages.
 
-## High-Level Flow
+## High-level component map
+
 ```text
-PDF upload
-  -> temp file created by Streamlit
-  -> ingest_source_data(file_path)
-       -> load_pdf(page 2 only)
-       -> pdfplumber extraction
-       -> PyPDF2 fallback
-       -> row_id / dept_id / raw_description dataframe
-  -> parse_source_records(frame)
-       -> filter_style_rows()
-       -> prepare_source_rows()
-       -> parse_rows()
-       -> normalized attributes + family_signature + retrieval_keys
-  -> load_proxy_items()
-       -> Oracle master/detail read
-       -> column resolution by candidate names
-       -> parse_description() applied to every proxy description
-  -> match_rows()
-       -> exact_match
-       -> direct cluster_filter + weighted scoring
-       -> family candidate retrieval + weighted scoring
-       -> matched or review
-  -> handle_exception_rows()
-       -> collect review rows
-       -> also collect matched rows that still have conflicts
-  -> Streamlit exception review
-       -> approve top candidate
-       -> or override with any proxy
-  -> build_ro_payload() / export_ro_payload()
-       -> local Excel workbook with MST / DTL / SUB sheets
+Source PDF
+  -> DynamicPDFTableParser (page index 1 only)
+  -> source dataframe + source_document metadata
+  -> source row filtering + normalization
+  -> ParsedSourceRow list
+  -> load proxies from Oracle + parse same way as source
+  -> deterministic matcher (cache/exact/direct/family/review)
+  -> per-match plan-attribute enrichment
+  -> exception row classification
+  -> payload shaping (compatibility list and workbook-style frames)
 ```
 
-## Layers
+## Core layers
 
-### Ingestion
-- Implemented in `pipeline/ingest.py`.
-- Reads only page 2 of the uploaded PDF.
-- Prefers `pdfplumber` table extraction, falls back to word-position extraction, then falls back to text extraction.
-- Produces a dataframe with `row_id`, `dept_id`, and `raw_description`.
-- Removes obvious headers and metadata before the parser sees the rows.
+### 1) Ingestion and layout parsing
 
-### Parsing
-- Implemented in `pipeline/parser.py`.
-- Converts each source description into a normalized representation shared with proxy items.
-- Extracts structured attributes used downstream:
-  - `pack_size`
-  - `color`
-  - `segment`
-  - `length_category`
-  - `features`
-  - `identity_tokens`
-  - `variation_tokens`
-  - `noise_tokens`
-  - `family_signature`
-  - `retrieval_keys`
-- The same `parse_description()` function is reused for both source rows and proxy rows.
+- `pipeline/ingest.py` calls `DynamicPDFTableParser` (`pipeline/parsing/pdf_table_parser.py`) to parse page 2 (0-based index `1`).
+- Output dataframe contains:
+  - row identity and cleaned descriptor fields
+  - period amount dicts + period amount records (with date metadata)
+  - row/layout metadata (`row_total`, coordinates, validation flags)
+- Dataframe `attrs["source_document"]` stores `ParsedSourceDocument` (period columns, grand totals, document validation).
 
-### Proxy Loading
-- Implemented in `pipeline/proxy_loader.py`.
-- Reads proxy data from Oracle tables `SMPL.FR_PXITEM_MST` and `SMPL.FR_PXITEM_DTL`.
-- Detects usable column names dynamically from a list of candidates rather than assuming one schema spelling.
-- Builds `ProxyItem` models after parsing the proxy description with the same parser used for source rows.
-- Caches proxy items in-process so repeated runs in the same process can avoid reloading.
+### 2) Description parser
 
-### Matching
-- Implemented in `pipeline/matcher.py`.
-- Deterministic multi-stage matcher:
+- `pipeline/parser.py::parse_description()` is used for:
+  - source rows
+  - proxy descriptions
+- Extracts normalized fields:
+  - structured attributes (`pack_size`, `color`, `segment`, `length_category`)
+  - token families (`features`, `identity_tokens`, `variation_tokens`, `noise_tokens`)
+  - retrieval fields (`family_signature`, `retrieval_keys`)
+
+### 3) Proxy loading
+
+- `pipeline/proxy_loader.py` reads:
+  - `SMPL.FR_PXITEM_MST`
+  - `SMPL.FR_PXITEM_DTL`
+- Column names are discovered dynamically using candidate-name sets.
+- Loader builds `ProxyItem` values and caches them in-process (`_PROXY_ITEMS_CACHE`).
+- Additional helper:
+  - `get_proxy_plan_attributes(pxitem_code)` resolves `GEN_ID/NDL_ID/PRODCATG_ID` via `VW_PLAN_DTL` join path.
+
+### 4) Matching engine
+
+- `pipeline/matcher.py` is deterministic and stage-based:
+  - cache match using `data/mapped_data.json`
   - exact canonical match
-  - direct match over clustered proxies
-  - family retrieval fallback using in-memory indexes
-- Produces `MatchResult` objects with `status`, `decision_stage`, `selected_proxy`, `confidence`, `reason`, and ranked `top_candidates`.
+  - direct filter+score
+  - candidate retrieval + family score
+  - review fallback
+- Match outputs are `MatchResult` with:
+  - status/decision
+  - selected proxy
+  - confidence and score gap
+  - ranked `top_candidates`
+  - enrichment fields and debug diagnostics
 
-### LLM Rerank
-- `pipeline/llm_rerank.py` exists, but it is not part of the executed pipeline today.
-- Its current implementation only sorts candidates by score; it does not call an LLM.
-- There is no call to `rerank_matches()` from `run_pipeline.run()` or from the Streamlit app.
-- In the current architecture this layer is a placeholder, not an active dependency.
+### 5) Exception workflow
 
-### Exception Handling
-- Implemented in `pipeline/exception_handler.py`.
-- Converts low-confidence or conflicted match results into `ExceptionRow` objects.
-- A row enters the exception list when:
-  - the matcher returns `status="review"`, or
-  - the matcher returns `status="matched"` but top candidates still contain conflicts
-- Adds diagnostic fields such as `failure_stage`, `family_signature`, `identity_tokens`, `retrieval_path`, and compact retrieval diagnostics.
+- `pipeline/exception_handler.py` transforms non-clean outcomes into `ExceptionRow` values.
+- Adds failure classification and retrieval diagnostics for review UX.
 
-### Payload Builder
-- Implemented in `pipeline/ro_builder.py`.
-- There are two payload paths:
-  - `build_ro_payloads()`: compatibility list of `ROPayload` models used by `run_pipeline.run()`
-  - `build_ro_payload()`: table-shaped payload used by the Streamlit RO Payload page
-- `build_ro_payload()` produces three worksheet-shaped dataframes:
-  - `HOMS_ROENTRY_MST`
-  - `HOMS_ROENTRY_DTL`
-  - `HOMS_ROENTRY_SUB`
-- `export_ro_payload()` exports those frames to Excel or CSV locally. No DB write occurs.
+### 6) Payload layer
 
-### Frontend
-- Implemented in `app/streamlit_app.py`.
-- Provides five pages:
-  - Upload Page
-  - Parsed Data Page
-  - Matching Results Page
-  - Exception Page
-  - RO Payload Page
-- Stores the latest `PipelineRunResult` and manual review decisions in Streamlit session state.
-- Manual reviews are session-local; they are not persisted to a database or file automatically.
+- `pipeline/ro_builder.py` has two outputs:
+  - `build_ro_payloads()`: compatibility list (`ROPayload`) used by backend `run()`
+  - `build_ro_payload()`: MST/DTL/SUB dataframe export path used by Streamlit
+- `export_ro_payload()` writes locally:
+  - Excel workbook
+  - or CSV folder
 
-## Data Contracts
-- `models/source_models.py`: normalized source row shape
-- `models/proxy_models.py`: normalized proxy item shape
-- `models/match_models.py`: candidate, match result, and reviewed match shapes
+No database write path exists in current code.
 
-## Current Boundaries
-- The system is read-only against Oracle.
+## Frontend architecture (Streamlit)
+
+- `Upload Page`:
+  - runs parse-only or full pipeline
+- `Parsed Data Page`:
+  - shows wide row view including period amount columns and grand total row
+- `Matching Results Page`:
+  - shows match summary and candidate detail
+- `Exception Page`:
+  - manual approve/override/clear flow
+- `RO Payload Page`:
+  - rebuilds payload from reviewed final matches and provides Excel download
+
+Session state keys:
+
+- latest `PipelineRunResult`
+- uploaded filename
+- reviewed result map (`row_id -> ReviewedMatch`)
+
+## Caching layers
+
+- Mapping cache:
+  - `pipeline.mapping_cache.load_mapping_cache()` (`lru_cache`)
+- Proxy item cache:
+  - `pipeline.proxy_loader._PROXY_ITEMS_CACHE`
+- Candidate index cache:
+  - `pipeline.candidate_retriever._CACHED_INDEX`
+
+Each cache has an explicit clear helper.
+
+## Data contracts
+
+- `models/source_models.py`:
+  - `ParsedSourceDocument`, `ParsedSourceRow`, period/date metadata
+- `models/proxy_models.py`:
+  - parsed proxy representation aligned with source schema
+- `models/match_models.py`:
+  - `MatchCandidate`, `MatchResult`, `ReviewedMatch`
+
+## Current boundaries
+
+- Oracle access is read-only.
 - Matching is deterministic and explainable.
-- Payload export is local-only.
-- Manual review is part of the frontend flow, not the backend `run()` function.
+- LLM rerank module is a placeholder and not part of the active execution path.
+- Manual review decisions are session-local in Streamlit.

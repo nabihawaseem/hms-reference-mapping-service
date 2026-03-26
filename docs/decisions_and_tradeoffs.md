@@ -1,87 +1,142 @@
 # Decisions and Tradeoffs
 
-## Why a Deterministic Approach Was Chosen
-The current repository is built around explicit merch attributes, not around a learned model.
+## Deterministic matching over model-based ranking
 
-Reasons visible in the implementation:
+### Decision
 
-- Both source rows and proxy items are parsed through the same `parse_description()` logic.
-- Matching decisions are explainable through matched, missing, and conflicting attributes, decision stage, and score gap.
-- The review UI depends on ranked candidates and readable diagnostics.
-- The test suite validates rule behavior directly.
+Use explicit rules and scored attributes instead of ML/LLM as primary matcher.
 
-Tradeoff:
-- The system is transparent and tunable, but it only understands the patterns encoded in rules, token lists, and config.
+### Why
 
-## Why LLM Is Limited to Reranking
-The codebase keeps any LLM-shaped layer out of the critical matching path.
+- same parser is applied to source and proxy data
+- stage decisions are inspectable (`cache_match`, `exact_match`, `direct_match`, `family_match`, `review_after_family`)
+- every candidate carries matched/missing/conflicting attributes
+- exception UI relies on explainable diagnostics
+- tests directly assert rule behavior
 
-Current state:
-- `pipeline/llm_rerank.py` exists
-- it only sorts by score
-- it is not called by `run_pipeline.run()` or the Streamlit app
+### Tradeoff
 
-Why this boundary makes sense for this project:
+- high transparency and controllability
+- lower semantic generalization for patterns not encoded in rules/config
 
-- candidate generation and scoring already rely on auditable domain rules
-- a future LLM can be inserted after deterministic retrieval, where the search space is small
-- that preserves a controlled fallback path if an LLM is unavailable or too costly
-- it also avoids letting an opaque model decide across the full proxy catalog
+## Cache-first matching path
 
-Tradeoff:
-- The current build does not get semantic reranking benefits yet because the LLM layer is still only a placeholder.
+### Decision
 
-## Why Thresholds Are Config-Driven
-`pipeline.matcher.match_rows()` loads thresholds from `config/thresholds.json` at runtime instead of hard-coding acceptance levels in the match loop.
+Mapped-data cache lookup is the first stage before exact/direct/family logic.
 
-Benefits:
-- tuning does not require code edits
-- environments can use different confidence settings
-- tests can patch thresholds and validate behavior under different acceptance policies
+### Why
 
-Tradeoff:
-- config can drift away from actual behavior. That is already visible today because `review` and `reject` exist in config but are not used in the matcher.
+- preserves business-confirmed mappings for known descriptions
+- bypasses noisy downstream score competition for established rows
+- keeps deterministic fallback stages for cache misses
 
-## Why the System Is Read-Only Currently
-The current project reads from Oracle but never writes back.
+### Tradeoff
 
-Evidence in the code:
-- `db/oracle_connection.py` only returns a connection
-- `pipeline.proxy_loader.py` only performs reads
-- `pipeline.ro_builder.export_ro_payload()` only writes local Excel or CSV output
-- Streamlit review decisions live only in session state
+- cache quality and governance become critical
+- stale cache entries can force incorrect selections if not maintained
+- strict validation can fail run startup when cache format/content drifts
 
-Why this is a reasonable stage boundary:
-- matching logic and review workflow can be validated before any production write path exists
-- exported workbooks make it easy to inspect MST, DTL, and SUB output without risking target data
+## Dynamic PDF layout parser instead of fixed coordinates
 
-Tradeoff:
-- the system is not yet an end-to-end operational integration
-- manual decisions are not persisted beyond the UI session
+### Decision
 
-## Known Limitations
+Parse page words and infer columns/rows at runtime.
 
-### PDF extraction is narrow
-- Only page 2 is parsed.
-- The ingestion path assumes the style data is present there.
+### Why
 
-### Style-row filtering is pack-size dependent
-- Rows without a detectable pack-size token are dropped before parsing.
+- robust against column shifts and auxiliary descriptor columns
+- captures period date metadata and validation flags
+- supports synthetic and real-layout test scenarios
 
-### Canonicalization is still shallow
-- `canonical_description` is currently the expanded normalized description.
-- There is no deeper synonym or product-taxonomy normalization layer.
+### Tradeoff
 
-### Some configured thresholds are not live
-- `review` and `reject` are present in `thresholds.json` but unused.
-- `no_match` exists in the pipeline summary model but is not emitted by the matcher.
+- still tied to expected header shape (`Period`, `Total`, dept rows)
+- only page index 1 is parsed currently
 
-### LLM reranking is not implemented in practice
-- The placeholder rerank module is not integrated.
+## Conservative style-row gate
 
-### Review persistence is session-local
-- Approvals and overrides exist only in Streamlit session state.
-- Reloading the app or starting a new session loses them.
+### Decision
 
-### Oracle loading depends on heuristic column resolution
-- The loader is flexible across similar schemas, but it still depends on candidate column names being present in the source tables.
+Keep only rows that contain pack-size marker.
+
+### Why
+
+- aggressively removes metadata/non-style rows
+- reduces noisy candidates before matching
+
+### Tradeoff
+
+- valid styles without explicit pack-size token are dropped pre-match
+
+## Config-driven scoring and thresholds
+
+### Decision
+
+Weights and acceptance thresholds come from JSON config files.
+
+### Why
+
+- tuning without code changes
+- testability through patched config/threshold values
+
+### Tradeoff
+
+- config can drift from live branch logic
+- example: `review` and `reject` keys exist but are not used in match branching
+
+## Read-only Oracle integration
+
+### Decision
+
+System reads Oracle data and exports local payload files; no DB write-back.
+
+### Why
+
+- safe rollout while rules and review behavior are still evolving
+- supports manual validation of MST/DTL/SUB outputs
+
+### Tradeoff
+
+- no end-to-end transactional integration yet
+- review decisions are not persisted beyond Streamlit session state
+
+## Process-local caches
+
+### Decision
+
+Use in-memory caches for proxy items, candidate index, and mapping file load.
+
+### Why
+
+- reduces repeated expensive I/O and index rebuilds
+- improves interactive Streamlit responsiveness
+
+### Tradeoff
+
+- cache lifecycle is process-bound
+- stale state risk exists unless refresh/clear helpers are used
+
+## LLM rerank deferred
+
+### Decision
+
+Keep `pipeline/llm_rerank.py` as placeholder and do not include it in runtime pipeline.
+
+### Why
+
+- deterministic baseline is easier to validate and debug
+- future LLM can be inserted after deterministic retrieval where candidate set is small
+
+### Tradeoff
+
+- no semantic reranking boost today
+- current rerank module is non-operational placeholder
+
+## Current known limitations
+
+- parser reads only PDF page index 1.
+- matcher currently emits `matched` and `review`; summary model still has `no_match`.
+- canonical description is normalized-expanded text, not full ontology normalization.
+- manual review data is session-local and ephemeral.
+- proxy schema flexibility depends on candidate column-name lists being available in source tables.

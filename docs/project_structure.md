@@ -1,116 +1,195 @@
 # Project Structure
 
-## Root
+## Root files
 
 ### `run_pipeline.py`
-- Backend orchestrator.
-- Defines `PipelineRunResult` and `PipelineSummary`.
-- Executes ingest, parse, proxy load, match, exception handling, and compatibility payload generation.
+
+- Backend orchestrator and CLI script entrypoint.
+- Defines:
+  - `PipelineRunResult`
+  - `PipelineSummary`
+- Exposes:
+  - `run(file_path)` full pipeline
+  - `run_parse_only(file_path)` ingest + parse only
 
 ### `README.md`
-- Minimal setup and launch instructions.
-- High-level scaffold description only.
+
+- Setup, runtime, and docs index.
 
 ### `requirements.txt`
-- Python dependencies for the pipeline, Oracle access, PDF parsing, Excel export, and Streamlit.
+
+- Runtime dependencies:
+  - `streamlit`, `pydantic`, `pandas`
+  - `python-dotenv`, `oracledb`
+  - `pdfplumber`, `openpyxl`, `PyPDF2`
 
 ### `plan.txt`
-- Project planning notes.
-- Not part of the runtime pipeline.
+
+- Project notes (non-runtime).
+
+### `pdfplumber_raw.txt`
+
+- Raw parser output artifact/reference (non-runtime module).
 
 ## `app/`
 
 ### `app/streamlit_app.py`
-- Frontend for uploading a PDF, running the pipeline, inspecting parsed rows and matches, reviewing exceptions, previewing payloads, and downloading the Excel export.
-- Stores pipeline result and review decisions in session state.
+
+- Multi-page frontend:
+  - Upload
+  - Parsed Data
+  - Matching Results
+  - Exception
+  - RO Payload
+- Runs backend functions and maintains review state in session.
 
 ## `pipeline/`
 
 ### `pipeline/ingest.py`
-- Reads style rows from a PDF.
-- Filters out headers and non-style rows.
-- Prepares basic source-row records before parsing.
+
+- Loads PDF page 2 via dynamic parser.
+- Builds dataframe rows with period/date/layout metadata.
+- Filters style rows and prepares `ParsedSourceRow`.
 
 ### `pipeline/parser.py`
-- Normalizes descriptions.
-- Expands abbreviations.
-- Extracts structured attributes and retrieval fields.
-- Enriches `ParsedSourceRow` objects.
+
+- Description normalization, abbreviation expansion, token classification.
+- Generates retrieval and family signatures.
+- Entrypoint: `parse_source_records(frame)`.
 
 ### `pipeline/proxy_loader.py`
-- Connects to Oracle.
-- Reads proxy master and detail tables.
-- Resolves usable columns dynamically.
-- Converts DB rows into parsed `ProxyItem` models.
+
+- Oracle reads for master/detail proxy tables.
+- Dynamic schema-column resolution.
+- Proxy parsing and process-local proxy cache.
+- Downstream enrichment query (`get_proxy_plan_attributes`).
+
+### `pipeline/mapping_cache.py`
+
+- Strict validation and loading for `data/mapped_data.json`.
+- Normalized PDF-description lookup map for cache-first matching.
 
 ### `pipeline/candidate_retriever.py`
-- Builds in-memory retrieval indexes for proxy items.
-- Retrieves a reduced candidate subset using family signatures, structured fields, and identity keys.
+
+- In-memory candidate index for family retrieval fallback.
+- Multi-level retrieval strategy and diagnostics output.
 
 ### `pipeline/matcher.py`
-- Implements deterministic matching.
-- Performs exact matching, direct clustered scoring, fallback retrieval, ranking, and final status assignment.
 
-### `pipeline/llm_rerank.py`
-- Placeholder rerank layer.
-- Currently just sorts candidates by score and is not wired into the executed pipeline.
+- Deterministic stage-based matcher.
+- Scoring, ranking, thresholds, decision diagnostics.
+- Per-match enrichment of selected proxy plan attributes.
 
 ### `pipeline/exception_handler.py`
-- Converts review-worthy or conflicted matches into `ExceptionRow` records.
-- Adds failure-stage and retrieval diagnostics for the review UI.
+
+- Converts review/conflict outcomes to `ExceptionRow`.
+- Failure-stage classification and retrieval diagnostics compaction.
 
 ### `pipeline/ro_builder.py`
-- Builds RO payload outputs.
-- Exports workbook-ready MST, DTL, and SUB tables to Excel or CSV.
-- Also keeps the older compatibility payload model path.
+
+- `build_ro_payloads()` compatibility payload list.
+- `build_ro_payload()` dataframe tables for workbook export.
+- `export_ro_payload()` local excel/csv writer.
+
+### `pipeline/llm_rerank.py`
+
+- Placeholder module; currently score sorting only.
+
+### `pipeline/parsing/`
+
+- `pdf_table_parser.py`:
+  - dynamic `pdfplumber` layout parsing
+- `header.py`:
+  - period header detection, column boundary assignment, period date extraction
+- `rows.py`:
+  - row text/numeric parsing, descriptor-column logic, grand total parsing
+- `geometry.py`:
+  - row clustering helpers
+- `validation.py`:
+  - row and document total validation flags
+- `date_utils.py`:
+  - header token parser for period month metadata
+- `constants.py`, `models.py`, `__init__.py`:
+  - parser constants/dataclasses/exports
 
 ## `models/`
 
 ### `models/source_models.py`
-- Pydantic model for parsed source rows.
-- Holds raw text, normalized attributes, tokens, family signature, and retrieval keys.
+
+- `ParsedSourceDocument`, `ParsedSourceRow`, `SourcePeriodAmount`, validation metadata models.
 
 ### `models/proxy_models.py`
-- Pydantic model for parsed proxy items.
-- Mirrors the source-row structure so matching can compare like to like.
+
+- Parsed proxy row model aligned to source parsing outputs.
 
 ### `models/match_models.py`
-- Pydantic models for `MatchCandidate`, `MatchResult`, and `ReviewedMatch`.
-- Defines the match and review contract shared by backend and frontend.
+
+- `MatchCandidate`, `MatchResult`, `ReviewedMatch`.
+- `reviewed_match_from_result()` helper for review-state transitions.
 
 ## `config/`
 
 ### `config/normalization_rules.json`
-- Parser replacement rules used during abbreviation expansion.
+
+- Abbreviation and token replacement rules for parser normalization.
 
 ### `config/scoring_rules.json`
-- Configurable weights and penalties used by the matcher.
+
+- Matcher weights and penalty values.
 
 ### `config/thresholds.json`
-- Confidence thresholds for auto-accept behavior.
-- Also contains `review` and `reject` values that are not currently consumed by the matcher.
+
+- Autoselect thresholds for direct/family/high-score/gap/single-candidate decisions.
 
 ## `db/`
 
 ### `db/oracle_connection.py`
-- Environment-driven Oracle connection helper.
-- Supports DSN construction, optional thick mode initialization, and safe fallback when config is missing.
+
+- Environment-driven Oracle connection factory.
+- Optional thick-mode initialization.
 
 ## `utils/`
 
 ### `utils/logger.py`
-- Simple stdout logger factory used across the project.
+
+- Shared stdout logger initializer.
 
 ### `utils/decorators.py`
-- Logging and timing decorators for pipeline steps.
+
+- `@log_step` and `@time_execution`.
+
+## `data/`
+
+### `data/mapped_data.json`
+
+- Hand-maintained mapping cache used as first stage of matching.
 
 ## `tests/`
 
+### `tests/test_pdf_layout_parser.py`
+
+- Validates dynamic parser behavior on real and synthetic layouts.
+
 ### `tests/test_mapping_cache.py`
-- Unit tests for mapped-data cache validation and cache-first matcher behavior.
+
+- Cache validation and cache-first match-stage behavior.
+
+### `tests/test_matcher_single_candidate_rules.py`
+
+- Segment equivalence, single-candidate autoselect, gap rule behavior, BS/GS handling.
 
 ### `tests/test_exception_handler_conflicts.py`
-- Unit tests for exception-row conflict classification behavior.
 
-### `tests/__init__.py`
-- Package marker for the test module.
+- Exception behavior for selected vs non-selected candidate conflicts.
+
+### `tests/test_proxy_plan_attributes.py`
+
+- Plan-attribute reduction/enrichment query behavior.
+
+### `tests/test_proxy_plan_enrichment.py`
+
+- End-to-end enrichment integration in match results.
+
+### `tests/test_ro_builder_enrichment.py`
+
+- Payload field behavior for enrichment outputs.
