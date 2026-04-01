@@ -7,7 +7,7 @@
 - `run_pipeline.run_parse_only(file_path)`:
   - ingest + parse only
 - `app/streamlit_app.py`:
-  - UI wrapper over backend paths plus human review and downloadable payload export
+  - UI wrapper over backend paths plus human review and downloadable exports
 
 Both backend entrypoints return a `PipelineRunResult` with stage outputs, summary counts, and captured errors.
 
@@ -104,7 +104,9 @@ No database write path exists in current code.
 ## Frontend architecture (Streamlit)
 
 - `Upload Page`:
-  - runs parse-only or full pipeline
+  - mode selector: `Single PDF` or `Multiple PDFs`
+  - runs parse-only or full pipeline for selected file set
+  - merges multi-file outputs into one in-session `PipelineRunResult` with document-scoped row IDs
 - `Parsed Data Page`:
   - shows wide row view including period amount columns and grand total row
 - `Matching Results Page`:
@@ -112,12 +114,15 @@ No database write path exists in current code.
 - `Exception Page`:
   - manual approve/override/clear flow
 - `RO Payload Page`:
-  - rebuilds payload from reviewed final matches and provides Excel download
+  - provides two export paths from reviewed final matches:
+    - consolidated approved mappings single-sheet Excel export
+    - RO payload workbook export (`MST`/`DTL`/`SUB`)
 
 Session state keys:
 
 - latest `PipelineRunResult`
-- uploaded filename
+- uploaded filename(s)
+- row-to-document lookup (`row_id -> document_name`)
 - reviewed result map (`row_id -> ReviewedMatch`)
 
 ## Caching layers

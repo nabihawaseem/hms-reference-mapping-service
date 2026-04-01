@@ -89,16 +89,23 @@ Skipped:
 
 ### Upload page
 
-- Stores uploaded PDF as temporary file.
+- Supports two modes:
+  - `Single PDF` (one file uploader)
+  - `Multiple PDFs` (multi-file uploader)
+- Stores uploaded PDF file(s) as temporary files.
 - User can run:
   - Parse Only
   - Full Pipeline
+- For multiple files, each file runs through backend independently, then results are merged in session:
+  - row IDs are namespaced per document to avoid collisions
+  - document name lookup is stored for downstream export
 
 ### After backend result is stored
 
 - Session state keeps:
   - `PipelineRunResult`
-  - uploaded filename
+  - uploaded filenames list
+  - row-to-document lookup (`row_id -> document_name`)
   - reviewed results map (`row_id -> ReviewedMatch`)
 - System pre-populates reviewed map for auto-matched rows.
 
@@ -113,9 +120,16 @@ Skipped:
 ### Final export path
 
 - RO page reads reviewed final matches.
-- Calls `build_ro_payload(final_matches, source_rows, proxy_items)`.
-- Calls `export_ro_payload(...)` to in-memory Excel buffer.
-- Download button exports one workbook (`MST`, `DTL`, `SUB` sheets).
+- Builds and previews consolidated approved mappings dataframe (single sheet) with columns:
+  - `Match Reason`, `Document Name`, `Department`, `Description`
+  - `Proxy`, `Proxy Description`, `RG`, `GEN ID Gender`
+  - `January` ... `December`
+  - `Total` (computed as sum of monthly columns, not extracted)
+- Download button exports consolidated file (`Approved Mappings` sheet).
+- Also keeps RO payload export path:
+  - calls `build_ro_payload(final_matches, source_rows, proxy_items)`
+  - calls `export_ro_payload(...)` to in-memory Excel buffer
+  - download button exports workbook (`MST`, `DTL`, `SUB` sheets)
 
 ## Thresholds currently in use
 

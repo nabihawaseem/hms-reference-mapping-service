@@ -41,7 +41,11 @@
   - Matching Results
   - Exception
   - RO Payload
+- Upload page supports `Single PDF` and `Multiple PDFs` modes.
 - Runs backend functions and maintains review state in session.
+- RO page exports:
+  - consolidated approved mappings (single-sheet Excel)
+  - RO payload workbook (`MST`, `DTL`, `SUB`).
 
 ## `pipeline/`
 

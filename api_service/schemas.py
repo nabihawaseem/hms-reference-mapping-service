@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class ProcessingMode(str, Enum):
+    full = "full"
+    parse_only = "parse_only"
+
+
+class ProcessRequest(BaseModel):
+    file_path: str = Field(
+        ...,
+        min_length=1,
+        description="Path to an existing PDF file on the local filesystem.",
+    )
+    mode: ProcessingMode = Field(
+        ...,
+        description="Pipeline mode. Allowed values: full, parse_only.",
+    )
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+
+
+class ProcessError(BaseModel):
+    error_type: str
+    message: str
+    context: dict[str, str] = Field(default_factory=dict)
+
+
+class ProcessSummary(BaseModel):
+    source_rows: int = 0
+    proxy_items: int = 0
+    matched_rows: int = 0
+    review_rows: int = 0
+    no_match_rows: int = 0
+    exception_rows: int = 0
+    ro_payloads: int = 0
+    approved_rows: int = 0
+    needs_approval_rows: int = 0
+
+
+class CandidateResponse(BaseModel):
+    proxy_id: int
+    rank: int
+    score: float
+    matched_attributes: list[str] = Field(default_factory=list)
+    missing_attributes: list[str] = Field(default_factory=list)
+    conflicting_attributes: list[str] = Field(default_factory=list)
+
+
+class ApprovedRowResponse(BaseModel):
+    row_id: str
+    status: str
+    decision_stage: str
+    reason: str
+    confidence: float
+    selected_proxy_id: int
+    selected_proxy_code: str | None = None
+    source_department: str | None = None
+    source_description: str | None = None
+    source_canonical_description: str | None = None
+
+
+class NeedsApprovalRowResponse(BaseModel):
+    row_id: str
+    status: str
+    decision_stage: str | None = None
+    reason: str | None = None
+    confidence: float | None = None
+    selected_proxy_id: int | None = None
+    source_department: str | None = None
+    source_description: str | None = None
+    source_canonical_description: str | None = None
+    top_candidates: list[CandidateResponse] = Field(default_factory=list)
+    exception_reason: str | None = None
+    failure_stage: str | None = None
+    diagnostic_summary: str | None = None
+    retrieval_level: int | None = None
+    retrieval_path: str | None = None
+    retrieval_candidate_count: int | None = None
+    retrieval_diagnostics: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProcessResponse(BaseModel):
+    status: str
+    file_path: str
+    mode: ProcessingMode
+    summary: ProcessSummary
+    approved_rows: list[ApprovedRowResponse] = Field(default_factory=list)
+    needs_approval_rows: list[NeedsApprovalRowResponse] = Field(default_factory=list)
+    errors: list[ProcessError] = Field(default_factory=list)
+

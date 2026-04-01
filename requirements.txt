@@ -6,3 +6,5 @@ oracledb
 PyPDF2
 pdfplumber
 openpyxl
+fastapi
+uvicorn

@@ -14,13 +14,16 @@ Python pipeline for mapping style rows from a source PDF to proxy items loaded f
   - family retrieval + scored match
   - review fallback
 - Enriches matched rows with downstream plan attributes (`GEN_ID`, `NDL_ID`, `PRODCATG_ID`) via Oracle joins.
-- Produces exception rows for review and builds RO payload tables (MST/DTL/SUB) for Excel or CSV export.
+- Produces exception rows for review and supports two export paths in Streamlit:
+  - consolidated approved mappings in one Excel sheet
+  - RO payload tables (MST/DTL/SUB) for Excel or CSV export.
 
 ## Main entrypoints
 
 - Backend full run: `run_pipeline.run(file_path)`
 - Backend parse-only run: `run_pipeline.run_parse_only(file_path)`
 - Frontend UI: `app/streamlit_app.py`
+  - Upload page supports `Single PDF` and `Multiple PDFs` processing modes
 
 ## Quick start
 

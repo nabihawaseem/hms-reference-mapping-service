@@ -13,6 +13,53 @@ Two payload APIs exist:
 
 For UI export and operational review, `build_ro_payload()` is the active path.
 
+## Streamlit consolidated approved export (single sheet)
+
+In addition to `pipeline.ro_builder` output sheets, Streamlit RO page now builds a single-sheet
+approved-mappings export directly in `app/streamlit_app.py`.
+
+Included rows:
+
+- auto-approved matching stages: `cache_match`, `exact_match`, `direct_match`, `family_match`
+- manually reviewed rows with `review_action` of `approve` or `override`
+
+Sheet name:
+
+- `Approved Mappings`
+
+Columns:
+
+- `Match Reason`
+- `Document Name`
+- `Department`
+- `Description`
+- `Proxy`
+- `Proxy Description`
+- `RG`
+- `GEN ID Gender`
+- `January`
+- `February`
+- `March`
+- `April`
+- `May`
+- `June`
+- `July`
+- `August`
+- `September`
+- `October`
+- `November`
+- `December`
+- `Total`
+
+Notes:
+
+- `Document Name` is resolved from session row-to-document mapping (multi-file aware).
+- Monthly values are sourced from parsed period amount records.
+- `Total` is always calculated as `January + ... + December` (not extracted from PDF total column).
+- Current field mapping used by Streamlit:
+  - `RG` -> `NDL_ID` fallback `PRODCATG_ID`
+  - `GEN ID Gender` -> `GEN_ID` fallback joined `GEN_IDS`
+
 ## Input contract for `build_ro_payload`
 
 Inputs:
@@ -101,6 +148,7 @@ No database writes occur in this module.
 `app/streamlit_app.py` RO page:
 
 - builds final matches from reviewed session state
+- builds and exports consolidated approved-mappings single-sheet file
 - calls `build_ro_payload(...)`
 - previews each sheet in tabs
 - exports workbook to download button
