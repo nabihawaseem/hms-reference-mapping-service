@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -20,17 +21,50 @@ from models.match_models import (  # noqa: E402
 )
 from models.proxy_models import ProxyItem  # noqa: E402
 from pipeline.ro_builder import build_ro_payload, export_ro_payload  # noqa: E402
-from run_pipeline import PipelineRunResult, run, run_parse_only  # noqa: E402
+from run_pipeline import PipelineRunResult, PipelineSummary, run, run_parse_only  # noqa: E402
 
 _SESSION_RESULT_KEY = "pipeline_result"
 _SESSION_FILENAME_KEY = "uploaded_filename"
+_SESSION_FILENAMES_KEY = "uploaded_filenames"
 _SESSION_REVIEWED_RESULTS_KEY = "reviewed_results"
+_SESSION_ROW_DOCUMENT_MAP_KEY = "row_document_map"
+_MATCH_EXPORT_SHEET_NAME = "Approved Mappings"
+_MONTH_COLUMNS = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+]
+_MONTH_NUMBER_LOOKUP = {index: month for index, month in enumerate(_MONTH_COLUMNS, start=1)}
+_APPROVED_MATCH_COLUMNS = [
+    "Match Reason",
+    "Document Name",
+    "Department",
+    "Description",
+    "Proxy",
+    "Proxy Description",
+    "RG",
+    "GEN ID Gender",
+    *_MONTH_COLUMNS,
+    "Total",
+]
+_APPROVED_DECISION_STAGES = {"cache_match", "exact_match", "direct_match", "family_match"}
 
 
 def _initialize_session_state() -> None:
     st.session_state.setdefault(_SESSION_RESULT_KEY, None)
     st.session_state.setdefault(_SESSION_FILENAME_KEY, None)
+    st.session_state.setdefault(_SESSION_FILENAMES_KEY, [])
     st.session_state.setdefault(_SESSION_REVIEWED_RESULTS_KEY, {})
+    st.session_state.setdefault(_SESSION_ROW_DOCUMENT_MAP_KEY, {})
 
 
 def _get_pipeline_result() -> PipelineRunResult | None:
@@ -40,9 +74,44 @@ def _get_pipeline_result() -> PipelineRunResult | None:
     return None
 
 
-def _set_pipeline_result(result: PipelineRunResult, filename: str | None) -> None:
+def _get_uploaded_filenames() -> list[str]:
+    raw_value = st.session_state.get(_SESSION_FILENAMES_KEY, [])
+    if isinstance(raw_value, list):
+        return [str(item) for item in raw_value if str(item).strip()]
+    if isinstance(raw_value, str) and raw_value.strip():
+        return [raw_value.strip()]
+    fallback = st.session_state.get(_SESSION_FILENAME_KEY)
+    if isinstance(fallback, str) and fallback.strip():
+        return [fallback.strip()]
+    return []
+
+
+def _set_uploaded_filenames(filenames: list[str]) -> None:
+    cleaned = [str(item).strip() for item in filenames if str(item).strip()]
+    st.session_state[_SESSION_FILENAMES_KEY] = cleaned
+    st.session_state[_SESSION_FILENAME_KEY] = cleaned[0] if len(cleaned) == 1 else None
+
+
+def _get_row_document_lookup() -> dict[str, str]:
+    raw_mapping = st.session_state.get(_SESSION_ROW_DOCUMENT_MAP_KEY, {})
+    if not isinstance(raw_mapping, dict):
+        return {}
+    return {
+        str(row_id): str(document_name)
+        for row_id, document_name in raw_mapping.items()
+        if str(row_id).strip() and str(document_name).strip()
+    }
+
+
+def _set_pipeline_result(
+    result: PipelineRunResult,
+    *,
+    filenames: list[str] | None = None,
+    row_document_lookup: dict[str, str] | None = None,
+) -> None:
     st.session_state[_SESSION_RESULT_KEY] = result
-    st.session_state[_SESSION_FILENAME_KEY] = filename
+    _set_uploaded_filenames(filenames or [])
+    st.session_state[_SESSION_ROW_DOCUMENT_MAP_KEY] = row_document_lookup or {}
     st.session_state[_SESSION_REVIEWED_RESULTS_KEY] = _build_default_reviewed_results(result)
 
 
@@ -329,58 +398,215 @@ def _get_final_matches(result: PipelineRunResult) -> list[ReviewedMatch]:
     ]
 
 
-def _run_pipeline_from_upload(uploaded_file: st.runtime.uploaded_file_manager.UploadedFile) -> None:
-    suffix = Path(uploaded_file.name).suffix or ".pdf"
-    temp_path: Path | None = None
-
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-            temp_file.write(uploaded_file.getbuffer())
-            temp_path = Path(temp_file.name)
-
-        result = run(temp_path)
-        _set_pipeline_result(result, uploaded_file.name)
-    finally:
-        if temp_path is not None and temp_path.exists():
-            temp_path.unlink()
+def _build_document_namespace(document_name: str, document_index: int) -> str:
+    normalized_stem = re.sub(r"[^a-z0-9]+", "_", Path(document_name).stem.lower()).strip("_")
+    if not normalized_stem:
+        normalized_stem = "document"
+    return f"d{document_index:03d}_{normalized_stem}"
 
 
-def _run_parse_only_from_upload(uploaded_file: st.runtime.uploaded_file_manager.UploadedFile) -> None:
-    suffix = Path(uploaded_file.name).suffix or ".pdf"
-    temp_path: Path | None = None
+def _namespace_pipeline_result(
+    result: PipelineRunResult,
+    document_name: str,
+    document_index: int,
+) -> tuple[PipelineRunResult, dict[str, str]]:
+    namespace = _build_document_namespace(document_name, document_index)
+    row_id_map: dict[str, str] = {}
 
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-            temp_file.write(uploaded_file.getbuffer())
-            temp_path = Path(temp_file.name)
+    for source_row in result.source_rows:
+        row_id_map[source_row.row_id] = f"{namespace}::{source_row.row_id}"
+    for match_result in result.match_results:
+        row_id_map.setdefault(match_result.row_id, f"{namespace}::{match_result.row_id}")
+    for exception_row in result.exception_rows:
+        row_id_map.setdefault(exception_row.row_id, f"{namespace}::{exception_row.row_id}")
 
-        result = run_parse_only(temp_path)
-        _set_pipeline_result(result, uploaded_file.name)
-    finally:
-        if temp_path is not None and temp_path.exists():
-            temp_path.unlink()
+    namespaced_source_rows = [
+        source_row.model_copy(update={"row_id": row_id_map[source_row.row_id]})
+        for source_row in result.source_rows
+    ]
+
+    namespaced_match_results: list[MatchResult] = []
+    for match_result in result.match_results:
+        namespaced_candidates = [
+            candidate.model_copy(
+                update={"row_id": row_id_map.get(candidate.row_id, row_id_map[match_result.row_id])}
+            )
+            for candidate in match_result.top_candidates
+        ]
+        namespaced_match_results.append(
+            match_result.model_copy(
+                update={
+                    "row_id": row_id_map[match_result.row_id],
+                    "top_candidates": namespaced_candidates,
+                }
+            )
+        )
+
+    namespaced_exception_rows = [
+        exception_row.model_copy(
+            update={
+                "row_id": row_id_map[exception_row.row_id],
+                "top_candidates": [
+                    candidate.model_copy(
+                        update={
+                            "row_id": row_id_map.get(
+                                candidate.row_id,
+                                row_id_map[exception_row.row_id],
+                            )
+                        }
+                    )
+                    for candidate in exception_row.top_candidates
+                ],
+            }
+        )
+        for exception_row in result.exception_rows
+    ]
+
+    row_document_lookup = {
+        namespaced_row_id: document_name
+        for namespaced_row_id in row_id_map.values()
+    }
+
+    namespaced_result = result.model_copy(
+        update={
+            "source_rows": namespaced_source_rows,
+            "match_results": namespaced_match_results,
+            "exception_rows": namespaced_exception_rows,
+            "ro_payloads": [],
+        }
+    )
+    return namespaced_result, row_document_lookup
+
+
+def _combine_pipeline_results(
+    namespaced_results: list[PipelineRunResult],
+    *,
+    run_mode: str,
+    filenames: list[str],
+) -> PipelineRunResult:
+    source_rows = [row for result in namespaced_results for row in result.source_rows]
+    match_results = [row for result in namespaced_results for row in result.match_results]
+    exception_rows = [row for result in namespaced_results for row in result.exception_rows]
+    errors = [error for result in namespaced_results for error in result.errors]
+
+    proxy_lookup: dict[int, ProxyItem] = {}
+    for result in namespaced_results:
+        for proxy_item in result.proxy_items:
+            proxy_lookup.setdefault(proxy_item.proxy_id, proxy_item)
+    proxy_items = list(proxy_lookup.values())
+
+    matched_count = sum(
+        match_result.status == "matched" and match_result.selected_proxy is not None
+        for match_result in match_results
+    )
+    summary = PipelineSummary(
+        source_rows=len(source_rows),
+        proxy_items=len(proxy_items),
+        matched_rows=sum(match_result.status == "matched" for match_result in match_results),
+        review_rows=sum(match_result.status == "review" for match_result in match_results),
+        no_match_rows=sum(match_result.status == "no_match" for match_result in match_results),
+        exception_rows=len(exception_rows),
+        ro_payloads=matched_count,
+    )
+
+    return PipelineRunResult(
+        input_file="; ".join(filenames) if filenames else None,
+        run_mode=run_mode,
+        source_document=None,
+        source_rows=source_rows,
+        proxy_items=proxy_items,
+        match_results=match_results,
+        exception_rows=exception_rows,
+        ro_payloads=[],
+        errors=errors,
+        summary=summary,
+    )
+
+
+def _run_pipeline_from_uploads(
+    uploaded_files: list[st.runtime.uploaded_file_manager.UploadedFile],
+    *,
+    parse_only: bool,
+) -> None:
+    namespaced_results: list[PipelineRunResult] = []
+    row_document_lookup: dict[str, str] = {}
+    filenames: list[str] = []
+
+    for document_index, uploaded_file in enumerate(uploaded_files, start=1):
+        suffix = Path(uploaded_file.name).suffix or ".pdf"
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+                temp_file.write(uploaded_file.getbuffer())
+                temp_path = Path(temp_file.name)
+
+            raw_result = run_parse_only(temp_path) if parse_only else run(temp_path)
+        finally:
+            if temp_path is not None and temp_path.exists():
+                temp_path.unlink()
+
+        namespaced_result, namespaced_lookup = _namespace_pipeline_result(
+            raw_result,
+            document_name=uploaded_file.name,
+            document_index=document_index,
+        )
+        namespaced_results.append(namespaced_result)
+        row_document_lookup.update(namespaced_lookup)
+        filenames.append(uploaded_file.name)
+
+    combined_result = _combine_pipeline_results(
+        namespaced_results,
+        run_mode="parse_only" if parse_only else "full",
+        filenames=filenames,
+    )
+    _set_pipeline_result(
+        combined_result,
+        filenames=filenames,
+        row_document_lookup=row_document_lookup,
+    )
 
 
 def _render_upload_page() -> None:
     st.subheader("Upload Page")
-    st.write("Upload a PDF, inspect the parsed rows first, or run the full mapping pipeline.")
+    st.write("Choose single-file or multi-file processing, then inspect parsed rows or run the full mapping pipeline.")
 
-    uploaded_file = st.file_uploader("Upload PDF", type=["pdf"])
+    upload_mode = st.radio(
+        "Processing Mode",
+        options=("Single PDF", "Multiple PDFs"),
+        horizontal=True,
+    )
+    if upload_mode == "Single PDF":
+        uploaded_single_file = st.file_uploader(
+            "Upload PDF",
+            type=["pdf"],
+            accept_multiple_files=False,
+            key="single_pdf_uploader",
+        )
+        uploaded_files = [uploaded_single_file] if uploaded_single_file is not None else []
+    else:
+        uploaded_files = st.file_uploader(
+            "Upload PDF(s)",
+            type=["pdf"],
+            accept_multiple_files=True,
+            key="multi_pdf_uploader",
+        )
+
     button_columns = st.columns(2)
     parse_only_clicked = button_columns[0].button("Parse Only", type="primary", width="stretch")
     run_clicked = button_columns[1].button("Run Full Pipeline", width="stretch")
 
     if parse_only_clicked or run_clicked:
-        if uploaded_file is None:
-            st.warning("Upload a PDF before running the pipeline.")
+        if not uploaded_files:
+            st.warning("Upload at least one PDF before running the pipeline.")
             return
 
+        file_count = len(uploaded_files)
         if parse_only_clicked:
-            with st.spinner("Parsing uploaded PDF..."):
-                _run_parse_only_from_upload(uploaded_file)
+            with st.spinner(f"Parsing {file_count} uploaded PDF(s)..."):
+                _run_pipeline_from_uploads(uploaded_files, parse_only=True)
         else:
-            with st.spinner("Running pipeline..."):
-                _run_pipeline_from_upload(uploaded_file)
+            with st.spinner(f"Running pipeline for {file_count} uploaded PDF(s)..."):
+                _run_pipeline_from_uploads(uploaded_files, parse_only=False)
 
     result = _get_pipeline_result()
     if result is None:
@@ -388,9 +614,12 @@ def _render_upload_page() -> None:
         return
 
     st.divider()
-    filename = st.session_state.get(_SESSION_FILENAME_KEY)
-    if filename:
-        st.caption(f"Latest upload: {filename}")
+    filenames = _get_uploaded_filenames()
+    if filenames:
+        caption = f"Latest upload: {filenames[0]}"
+        if len(filenames) > 1:
+            caption = f"Latest uploads ({len(filenames)}): {', '.join(filenames)}"
+        st.caption(caption)
     if result.run_mode == "parse_only":
         st.caption("Latest run mode: parse only")
     else:
@@ -592,6 +821,107 @@ def _render_exception_page(result: PipelineRunResult | None) -> None:
                 st.rerun()
 
 
+def _coerce_month_amount(value: object) -> int:
+    if value is None:
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _month_amounts_for_row(source_row) -> dict[str, int]:
+    month_amounts = {month: 0 for month in _MONTH_COLUMNS}
+
+    for period_record in source_row.period_amount_records:
+        month_name = period_record.month_name
+        if month_name is None and period_record.month_number is not None:
+            month_name = _MONTH_NUMBER_LOOKUP.get(period_record.month_number)
+        if month_name is None:
+            normalized_period_id = str(period_record.period_id).strip().title()
+            if normalized_period_id in month_amounts:
+                month_name = normalized_period_id
+        if month_name not in month_amounts:
+            continue
+        month_amounts[month_name] += _coerce_month_amount(period_record.amount)
+
+    for period_name, amount in source_row.period_amounts.items():
+        normalized_period_name = str(period_name).strip().title()
+        if normalized_period_name not in month_amounts:
+            continue
+        month_amounts[normalized_period_name] = _coerce_month_amount(amount)
+
+    return month_amounts
+
+
+def _resolve_rg_value(match_result: ReviewedMatch) -> int | str | None:
+    if match_result.ndl_id is not None:
+        return match_result.ndl_id
+    if match_result.ndl_ids:
+        return " | ".join(str(value) for value in match_result.ndl_ids)
+    if match_result.prodcatg_id is not None:
+        return match_result.prodcatg_id
+    if match_result.prodcatg_ids:
+        return " | ".join(str(value) for value in match_result.prodcatg_ids)
+    return None
+
+
+def _resolve_gen_id_gender_value(match_result: ReviewedMatch) -> int | str | None:
+    if match_result.gen_id is not None:
+        return match_result.gen_id
+    if match_result.gen_ids:
+        return " | ".join(str(value) for value in match_result.gen_ids)
+    return None
+
+
+def _build_approved_mappings_frame(
+    result: PipelineRunResult,
+    final_matches: list[ReviewedMatch],
+) -> pd.DataFrame:
+    source_lookup = {source_row.row_id: source_row for source_row in result.source_rows}
+    proxy_lookup = _proxy_lookup(result)
+    row_document_lookup = _get_row_document_lookup()
+    uploaded_filenames = _get_uploaded_filenames()
+    default_document_name = uploaded_filenames[0] if len(uploaded_filenames) == 1 else ""
+
+    rows: list[dict[str, object]] = []
+    for match_result in final_matches:
+        if (
+            match_result.decision_stage not in _APPROVED_DECISION_STAGES
+            and match_result.review_action not in {"approve", "override"}
+        ):
+            continue
+
+        source_row = source_lookup.get(match_result.row_id)
+        selected_proxy = (
+            proxy_lookup.get(match_result.selected_proxy)
+            if match_result.selected_proxy is not None
+            else None
+        )
+        if source_row is None or selected_proxy is None:
+            continue
+
+        month_amounts = _month_amounts_for_row(source_row)
+        total_amount = sum(month_amounts[month] for month in _MONTH_COLUMNS)
+        row_document_name = row_document_lookup.get(match_result.row_id, default_document_name)
+        rows.append(
+            {
+                "Match Reason": match_result.reason,
+                "Document Name": row_document_name or "Unknown",
+                "Department": source_row.dept_id or "",
+                "Description": source_row.raw_description,
+                "Proxy": selected_proxy.proxy_code,
+                "Proxy Description": selected_proxy.description,
+                "RG": _resolve_rg_value(match_result),
+                "GEN ID Gender": _resolve_gen_id_gender_value(match_result),
+                **{month: month_amounts[month] for month in _MONTH_COLUMNS},
+                "Total": total_amount,
+            }
+        )
+
+    return pd.DataFrame(rows, columns=_APPROVED_MATCH_COLUMNS)
+
+
 def _render_ro_payload_page(result: PipelineRunResult | None) -> None:
     st.subheader("RO Payload Page")
     if result is None:
@@ -605,6 +935,38 @@ def _render_ro_payload_page(result: PipelineRunResult | None) -> None:
     if not final_matches:
         st.info("No approved or overridden final matches are available for payload generation.")
         return
+
+    approved_mappings_frame = _build_approved_mappings_frame(result, final_matches)
+    st.markdown("**Approved Mappings (Single Sheet)**")
+    if approved_mappings_frame.empty:
+        st.info("No approved mappings are available for the consolidated export.")
+    else:
+        st.dataframe(approved_mappings_frame, width="stretch", hide_index=True)
+        approved_output_buffer = BytesIO()
+        with pd.ExcelWriter(approved_output_buffer, engine="openpyxl") as writer:
+            approved_mappings_frame.to_excel(
+                writer,
+                sheet_name=_MATCH_EXPORT_SHEET_NAME,
+                index=False,
+            )
+        approved_output_buffer.seek(0)
+
+        approved_download_name = "approved_mappings.xlsx"
+        uploaded_filenames = _get_uploaded_filenames()
+        if len(uploaded_filenames) == 1:
+            approved_download_name = f"{Path(uploaded_filenames[0]).stem}_approved_mappings.xlsx"
+        elif len(uploaded_filenames) > 1:
+            approved_download_name = "combined_approved_mappings.xlsx"
+
+        st.download_button(
+            "Download Approved Mappings (Single Sheet)",
+            data=approved_output_buffer.getvalue(),
+            file_name=approved_download_name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+        )
+
+    st.divider()
 
     payload_dict = build_ro_payload(final_matches, result.source_rows, result.proxy_items)
     payload_counts = {
@@ -634,9 +996,11 @@ def _render_ro_payload_page(result: PipelineRunResult | None) -> None:
     output_buffer = BytesIO()
     export_ro_payload(payload_dict, output_buffer)
     download_name = "ro_payload_export.xlsx"
-    filename = st.session_state.get(_SESSION_FILENAME_KEY)
-    if filename:
-        download_name = f"{Path(filename).stem}_ro_payload.xlsx"
+    uploaded_filenames = _get_uploaded_filenames()
+    if len(uploaded_filenames) == 1:
+        download_name = f"{Path(uploaded_filenames[0]).stem}_ro_payload.xlsx"
+    elif len(uploaded_filenames) > 1:
+        download_name = "combined_ro_payload.xlsx"
 
     st.download_button(
         "Download Excel Payload",
@@ -652,7 +1016,9 @@ def main() -> None:
     _initialize_session_state()
 
     st.title("Proxy Mapping Pipeline")
-    st.caption("Upload a PDF, run the pipeline, and inspect parsed rows, matches, exceptions, and RO payloads.")
+    st.caption(
+        "Upload one or more PDFs, run the pipeline, and inspect parsed rows, matches, exceptions, and RO payloads."
+    )
 
     page = st.sidebar.radio(
         "Pages",
