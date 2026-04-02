@@ -13,7 +13,8 @@ from pipeline.parsing.date_utils import parse_header_date_token
 
 _SAMPLE_PDF = (
     Path(__file__).resolve().parents[1]
-    / "input"
+    / "tests"
+    / "fixtures"
     / "KEYLINES - AW26 SOCKS - INTERLOOP LIMITED.pdf"
 )
 

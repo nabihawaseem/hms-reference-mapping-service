@@ -10,6 +10,8 @@ from utils.logger import get_logger
 
 logger = get_logger(__name__)
 _THICK_MODE_INITIALIZED = False
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_DOTENV_PATH = _PROJECT_ROOT / ".env"
 
 
 def _is_truthy(value: str | None) -> bool:
@@ -72,7 +74,8 @@ def _initialize_thick_mode(oracledb_module: Any) -> None:
 
 def get_connection() -> Any | None:
     """Return an Oracle connection when environment variables are configured."""
-    load_dotenv()
+    # Load project-level .env deterministically (independent of process CWD).
+    load_dotenv(dotenv_path=_DOTENV_PATH)
 
     try:
         import oracledb

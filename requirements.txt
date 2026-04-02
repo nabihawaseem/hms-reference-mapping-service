@@ -1,10 +1,7 @@
-streamlit
 pydantic
 pandas
 python-dotenv
 oracledb
-PyPDF2
 pdfplumber
-openpyxl
 fastapi
 uvicorn
