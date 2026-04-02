@@ -24,6 +24,26 @@ _REQUIRED_RESPONSE_KEYS = {
     "errors",
 }
 
+_REQUIRED_FOLDER_RESPONSE_KEYS = {
+    "status",
+    "input_folder",
+    "mode",
+    "total_files_found",
+    "total_files_processed",
+    "total_files_failed",
+    "summary",
+    "files",
+}
+
+_REQUIRED_FOLDER_FILE_KEYS = {
+    "file_path",
+    "status",
+    "summary",
+    "approved_rows",
+    "needs_approval_rows",
+    "errors",
+}
+
 
 def _build_parse_only_result() -> PipelineRunResult:
     source_row = ParsedSourceRow(
@@ -202,6 +222,9 @@ class ApiServiceTests(unittest.TestCase):
     def _write_pdf(self, filename: str = "sample.pdf") -> Path:
         return self._write_temp_file(filename, b"%PDF-1.4\n%mock\n")
 
+    def _write_pdfs(self, *filenames: str) -> list[Path]:
+        return [self._write_pdf(filename) for filename in filenames]
+
     def test_health_endpoint(self) -> None:
         response = self.client.get("/v1/health")
         self.assertEqual(response.status_code, 200)
@@ -325,6 +348,171 @@ class ApiServiceTests(unittest.TestCase):
         payload = response.json()
         self.assertEqual(payload["detail"]["error_code"], "pipeline_runtime_failure")
 
+    def test_process_folder_full_valid_multiple_pdfs(self) -> None:
+        self._write_pdfs("a.pdf", "b.pdf")
+        self._write_temp_file("ignore.txt", b"plain text")
+
+        with patch("api_service.service.run", return_value=_build_full_result()) as mock_run:
+            response = self.client.post(
+                "/v1/process-folder",
+                json={"input_folder": str(self.temp_dir.name), "mode": "full"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(set(payload.keys()), _REQUIRED_FOLDER_RESPONSE_KEYS)
+        self.assertEqual(payload["status"], "success")
+        self.assertEqual(payload["mode"], "full")
+        self.assertEqual(payload["total_files_found"], 2)
+        self.assertEqual(payload["total_files_processed"], 2)
+        self.assertEqual(payload["total_files_failed"], 0)
+        self.assertEqual(len(payload["files"]), 2)
+        self.assertTrue(
+            all(set(file_payload.keys()) == _REQUIRED_FOLDER_FILE_KEYS for file_payload in payload["files"])
+        )
+        self.assertEqual(mock_run.call_count, 2)
+
+    def test_process_folder_parse_only_valid_request(self) -> None:
+        self._write_pdfs("a.pdf", "b.pdf")
+
+        with patch("api_service.service.run_parse_only", return_value=_build_parse_only_result()) as mock_run:
+            response = self.client.post(
+                "/v1/process-folder",
+                json={"input_folder": str(self.temp_dir.name), "mode": "parse_only"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["mode"], "parse_only")
+        self.assertEqual(payload["total_files_found"], 2)
+        self.assertEqual(payload["total_files_processed"], 2)
+        self.assertEqual(payload["total_files_failed"], 0)
+        self.assertEqual(payload["summary"]["approved_rows"], 0)
+        self.assertEqual(payload["summary"]["needs_approval_rows"], 0)
+        for file_payload in payload["files"]:
+            self.assertEqual(file_payload["approved_rows"], [])
+            self.assertEqual(file_payload["needs_approval_rows"], [])
+            self.assertEqual(file_payload["summary"]["approved_rows"], 0)
+            self.assertEqual(file_payload["summary"]["needs_approval_rows"], 0)
+        self.assertEqual(mock_run.call_count, 2)
+
+    def test_process_folder_invalid_path_returns_404(self) -> None:
+        missing_folder = Path(self.temp_dir.name) / "missing-folder"
+        response = self.client.post(
+            "/v1/process-folder",
+            json={"input_folder": str(missing_folder), "mode": "full"},
+        )
+
+        self.assertEqual(response.status_code, 404)
+        payload = response.json()
+        self.assertEqual(payload["detail"]["error_code"], "folder_not_found")
+
+    def test_process_folder_empty_folder_returns_400(self) -> None:
+        response = self.client.post(
+            "/v1/process-folder",
+            json={"input_folder": str(self.temp_dir.name), "mode": "full"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        payload = response.json()
+        self.assertEqual(payload["detail"]["error_code"], "no_pdf_files_found")
+
+    def test_process_folder_mixed_per_file_outcomes(self) -> None:
+        self._write_pdfs("a.pdf", "b.pdf", "c.pdf")
+
+        with patch(
+            "api_service.service.run",
+            side_effect=[_build_full_result(), RuntimeError("boom"), _build_full_result()],
+        ) as mock_run:
+            response = self.client.post(
+                "/v1/process-folder",
+                json={"input_folder": str(self.temp_dir.name), "mode": "full"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["total_files_found"], 3)
+        self.assertEqual(payload["total_files_processed"], 2)
+        self.assertEqual(payload["total_files_failed"], 1)
+        statuses = [file_payload["status"] for file_payload in payload["files"]]
+        self.assertEqual(statuses.count("failed"), 1)
+        failed_payload = next(
+            file_payload for file_payload in payload["files"] if file_payload["status"] == "failed"
+        )
+        self.assertEqual(failed_payload["errors"][0]["error_type"], "pipeline_runtime_failure")
+        self.assertEqual(mock_run.call_count, 3)
+
+    def test_process_folder_response_shape_consistency(self) -> None:
+        self._write_pdf("shape.pdf")
+
+        with patch("api_service.service.run", return_value=_build_full_result(include_pipeline_error=True)):
+            response = self.client.post(
+                "/v1/process-folder",
+                json={"input_folder": str(self.temp_dir.name), "mode": "full"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(set(payload.keys()), _REQUIRED_FOLDER_RESPONSE_KEYS)
+        self.assertEqual(len(payload["files"]), 1)
+        file_payload = payload["files"][0]
+        self.assertEqual(set(file_payload.keys()), _REQUIRED_FOLDER_FILE_KEYS)
+        summary_keys = {
+            "source_rows",
+            "proxy_items",
+            "matched_rows",
+            "review_rows",
+            "no_match_rows",
+            "exception_rows",
+            "ro_payloads",
+            "approved_rows",
+            "needs_approval_rows",
+        }
+        self.assertEqual(set(payload["summary"].keys()), summary_keys)
+        self.assertEqual(set(file_payload["summary"].keys()), summary_keys)
+
+    def test_process_folder_aggregate_summary_correctness(self) -> None:
+        self._write_pdfs("one.pdf", "two.pdf")
+
+        with patch("api_service.service.run", return_value=_build_full_result()):
+            response = self.client.post(
+                "/v1/process-folder",
+                json={"input_folder": str(self.temp_dir.name), "mode": "full"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        summary = payload["summary"]
+        self.assertEqual(summary["source_rows"], 4)
+        self.assertEqual(summary["proxy_items"], 4)
+        self.assertEqual(summary["matched_rows"], 2)
+        self.assertEqual(summary["review_rows"], 2)
+        self.assertEqual(summary["no_match_rows"], 0)
+        self.assertEqual(summary["exception_rows"], 2)
+        self.assertEqual(summary["ro_payloads"], 0)
+        self.assertEqual(summary["approved_rows"], 2)
+        self.assertEqual(summary["needs_approval_rows"], 2)
+
+    def test_process_folder_one_file_failure_does_not_stop_batch(self) -> None:
+        self._write_pdfs("a.pdf", "b.pdf")
+
+        with patch("api_service.service.run", side_effect=[RuntimeError("boom"), _build_full_result()]) as mock_run:
+            response = self.client.post(
+                "/v1/process-folder",
+                json={"input_folder": str(self.temp_dir.name), "mode": "full"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["total_files_found"], 2)
+        self.assertEqual(payload["total_files_processed"], 1)
+        self.assertEqual(payload["total_files_failed"], 1)
+        self.assertEqual(len(payload["files"]), 2)
+        statuses = [file_payload["status"] for file_payload in payload["files"]]
+        self.assertIn("failed", statuses)
+        self.assertIn("success", statuses)
+        self.assertEqual(mock_run.call_count, 2)
+
     def test_unreadable_file_returns_400(self) -> None:
         file_path = self._write_pdf()
         with patch("api_service.service.Path.open", side_effect=OSError("permission denied")):
@@ -340,4 +528,3 @@ class ApiServiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

@@ -96,3 +96,34 @@ class ProcessResponse(BaseModel):
     needs_approval_rows: list[NeedsApprovalRowResponse] = Field(default_factory=list)
     errors: list[ProcessError] = Field(default_factory=list)
 
+
+class ProcessFolderRequest(BaseModel):
+    input_folder: str = Field(
+        ...,
+        min_length=1,
+        description="Path to an existing local folder containing PDF files.",
+    )
+    mode: ProcessingMode = Field(
+        ...,
+        description="Pipeline mode. Allowed values: full, parse_only.",
+    )
+
+
+class ProcessFolderFileResult(BaseModel):
+    file_path: str
+    status: str
+    summary: ProcessSummary = Field(default_factory=ProcessSummary)
+    approved_rows: list[ApprovedRowResponse] = Field(default_factory=list)
+    needs_approval_rows: list[NeedsApprovalRowResponse] = Field(default_factory=list)
+    errors: list[ProcessError] = Field(default_factory=list)
+
+
+class ProcessFolderResponse(BaseModel):
+    status: str
+    input_folder: str
+    mode: ProcessingMode
+    total_files_found: int = 0
+    total_files_processed: int = 0
+    total_files_failed: int = 0
+    summary: ProcessSummary = Field(default_factory=ProcessSummary)
+    files: list[ProcessFolderFileResult] = Field(default_factory=list)
