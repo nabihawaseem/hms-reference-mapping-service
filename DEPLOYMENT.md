@@ -5,7 +5,8 @@
 Exact command:
 
 ```bash
-uvicorn api_service.main:app --host 0.0.0.0 --port 8000
+set -a; source .env; set +a
+uvicorn api_service.main:app --host ${API_HOST} --port ${API_PORT}
 ```
 
 Expected working directory:
@@ -36,7 +37,7 @@ Required runtime files:
 ## Health Check
 
 ```bash
-curl -sS http://127.0.0.1:8000/v1/health
+curl -sS http://127.0.0.1:${API_PORT}/v1/health
 ```
 
 Expected response:
@@ -51,9 +52,10 @@ Expected response:
 2. Call:
 
 ```bash
-curl -sS -X POST http://127.0.0.1:8000/v1/process-folder \
+curl -sS -X POST http://127.0.0.1:${API_PORT}/v1/process-folder \
+  -H "Authorization: Bearer ${API_BEARER_TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{"input_folder":"/absolute/path/to/pdf_folder","mode":"parse_only"}'
+  -d '{"input_folder":"/absolute/path/to/pdf_folder","mode":"full"}'
 ```
 
 ## Preflight Checklist
@@ -67,6 +69,10 @@ Before first startup, verify:
 - `config/*.json` files are present.
 - `data/mapped_data.json` is present and readable.
 - Runtime process user has read access to input PDF paths/folders.
+- API security/runtime variables are set:
+  - `API_BEARER_TOKEN`
+  - `API_HOST` (default `127.0.0.1`)
+  - `API_PORT` (default `8000`)
 - If Oracle enrichment is required, environment variables are set:
   - `ORACLE_USER`
   - `ORACLE_PASSWORD`

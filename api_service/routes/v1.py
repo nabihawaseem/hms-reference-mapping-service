@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from api_service.auth import require_bearer_token
 from api_service.schemas import (
     HealthResponse,
     ProcessFolderRequest,
@@ -19,11 +20,15 @@ def health() -> HealthResponse:
     return HealthResponse(status="ok")
 
 
-@router.post("/process", response_model=ProcessResponse)
+@router.post("/process", response_model=ProcessResponse, dependencies=[Depends(require_bearer_token)])
 def process(payload: ProcessRequest) -> ProcessResponse:
     return process_pipeline_request(payload)
 
 
-@router.post("/process-folder", response_model=ProcessFolderResponse)
+@router.post(
+    "/process-folder",
+    response_model=ProcessFolderResponse,
+    dependencies=[Depends(require_bearer_token)],
+)
 def process_folder(payload: ProcessFolderRequest) -> ProcessFolderResponse:
     return process_pipeline_folder_request(payload)

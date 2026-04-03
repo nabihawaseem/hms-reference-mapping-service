@@ -340,6 +340,12 @@ def process_pipeline_folder_request(payload: ProcessFolderRequest) -> ProcessFol
     try:
         input_folder_path = _validate_input_folder(payload.input_folder)
         pdf_files = _list_pdf_files(input_folder_path)
+        resolved_folder_path = _resolve_path(input_folder_path)
+        logger.info(
+            "process_folder.files_found input_folder=%s total_files_found=%d",
+            resolved_folder_path,
+            len(pdf_files),
+        )
         aggregate_summary = ProcessSummary()
         file_results: list[ProcessFolderFileResult] = []
         failed_count = 0
@@ -394,7 +400,6 @@ def process_pipeline_folder_request(payload: ProcessFolderRequest) -> ProcessFol
             _add_summary(aggregate_summary, file_result.summary)
             file_results.append(file_result)
 
-        resolved_folder_path = _resolve_path(input_folder_path)
         total_files_found = len(pdf_files)
         total_files_processed = total_files_found - failed_count
         response = ProcessFolderResponse(

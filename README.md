@@ -48,6 +48,10 @@ Main API endpoints:
 - `POST /v1/process`
 - `POST /v1/process-folder`
 
+`/v1/process` and `/v1/process-folder` require:
+
+- `Authorization: Bearer ${API_BEARER_TOKEN}`
+
 ## Where main pipeline logic lives
 
 - `run_pipeline.py` orchestrates parse-only and full pipeline runs.
@@ -59,12 +63,13 @@ Main API endpoints:
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn api_service.main:app --host 0.0.0.0 --port 8000
+set -a; source .env; set +a
+uvicorn api_service.main:app --host ${API_HOST} --port ${API_PORT}
 ```
 
 Open Swagger UI:
 
-- `http://127.0.0.1:8000/docs`
+- `http://127.0.0.1:${API_PORT}/docs`
 
 Deployment-focused startup and preflight instructions are in `DEPLOYMENT.md`.
 
