@@ -62,6 +62,7 @@ class ApprovedRowResponse(BaseModel):
     confidence: float
     selected_proxy_id: int
     selected_proxy_code: str | None = None
+    selected_proxy_description: str | None = None
     source_department: str | None = None
     source_description: str | None = None
     source_canonical_description: str | None = None
@@ -127,3 +128,22 @@ class ProcessFolderResponse(BaseModel):
     total_files_failed: int = 0
     summary: ProcessSummary = Field(default_factory=ProcessSummary)
     files: list[ProcessFolderFileResult] = Field(default_factory=list)
+
+
+class N8NMatchedRow(BaseModel):
+    source_row: str
+    proxy_code: str | None = None
+    proxy_description: str | None = None
+    confidence: float
+
+
+class N8NUnmatchedRow(BaseModel):
+    source_row: str
+    reason: str
+
+
+class N8NProcessResponse(BaseModel):
+    file_name: str
+    matched_rows: list[N8NMatchedRow] = Field(default_factory=list)
+    unmatched_rows: list[N8NUnmatchedRow] = Field(default_factory=list)
+    error: str | None = None

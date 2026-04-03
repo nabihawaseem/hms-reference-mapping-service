@@ -5,3 +5,4 @@ oracledb
 pdfplumber
 fastapi
 uvicorn
+python-multipart

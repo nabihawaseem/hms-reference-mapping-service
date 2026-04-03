@@ -2,11 +2,28 @@
 
 ## Uvicorn Startup
 
-Exact command:
+Port rule:
+
+- The API listens on the port passed to `uvicorn --port`.
+- Use the same port in every request URL.
+- Example: if startup uses port `8001`, call `http://127.0.0.1:8001/...`.
+
+Linux/macOS (bash):
 
 ```bash
-set -a; source .env; set +a
-uvicorn api_service.main:app --host ${API_HOST} --port ${API_PORT}
+export API_BEARER_TOKEN="change-me"
+export API_HOST="0.0.0.0"
+export API_PORT="8001"
+uvicorn api_service.main:app --host "${API_HOST}" --port "${API_PORT}"
+```
+
+Windows (PowerShell):
+
+```powershell
+$env:API_BEARER_TOKEN="change-me"
+$env:API_HOST="0.0.0.0"
+$env:API_PORT="8001"
+uvicorn api_service.main:app --host $env:API_HOST --port $env:API_PORT
 ```
 
 Expected working directory:
@@ -36,8 +53,16 @@ Required runtime files:
 
 ## Health Check
 
+Linux/macOS (bash):
+
 ```bash
 curl -sS http://127.0.0.1:${API_PORT}/v1/health
+```
+
+Windows (PowerShell):
+
+```powershell
+curl.exe -sS "http://127.0.0.1:$env:API_PORT/v1/health"
 ```
 
 Expected response:
@@ -51,11 +76,42 @@ Expected response:
 1. Ensure a server-local folder exists with one or more `.pdf` files.
 2. Call:
 
+Linux/macOS (bash):
+
 ```bash
 curl -sS -X POST http://127.0.0.1:${API_PORT}/v1/process-folder \
   -H "Authorization: Bearer ${API_BEARER_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{"input_folder":"/absolute/path/to/pdf_folder","mode":"full"}'
+```
+
+Windows (PowerShell):
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:$env:API_PORT/v1/process-folder" `
+  -H "Authorization: Bearer $env:API_BEARER_TOKEN" `
+  -H "Content-Type: application/json" `
+  -d "{\"input_folder\":\"C:/absolute/path/to/pdf_folder\",\"mode\":\"full\"}"
+```
+
+## Single-File Upload Smoke Test (n8n Contract)
+
+Call `/v1/process` with multipart upload:
+
+Linux/macOS (bash):
+
+```bash
+curl -sS -X POST http://127.0.0.1:${API_PORT}/v1/process \
+  -H "Authorization: Bearer ${API_BEARER_TOKEN}" \
+  -F "file=@/absolute/path/to/file.pdf"
+```
+
+Windows (PowerShell):
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:$env:API_PORT/v1/process" `
+  -H "Authorization: Bearer $env:API_BEARER_TOKEN" `
+  -F "file=@C:/absolute/path/to/file.pdf"
 ```
 
 ## Preflight Checklist

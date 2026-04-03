@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import tempfile
 from pathlib import Path
 from time import perf_counter
 from typing import Any, NoReturn
 
 from fastapi import HTTPException, status
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from run_pipeline import PipelineRunResult, run, run_parse_only
 
 from .mapper import map_process_response
 from .schemas import (
+    N8NMatchedRow,
+    N8NProcessResponse,
+    N8NUnmatchedRow,
     ProcessError,
     ProcessFolderFileResult,
     ProcessFolderRequest,
@@ -254,6 +260,143 @@ def _execute_pipeline(path: Path, mode: ProcessingMode) -> PipelineRunResult:
     )
 
 
+def _validate_uploaded_pdf(upload_file: StarletteUploadFile) -> str:
+    raw_name = str(upload_file.filename or "").strip()
+    file_name = Path(raw_name).name if raw_name else ""
+    content_type = str(upload_file.content_type or "").strip().lower()
+
+    has_pdf_extension = file_name.lower().endswith(".pdf")
+    has_pdf_content_type = content_type in {"application/pdf", "application/x-pdf"}
+    if not has_pdf_extension and not has_pdf_content_type:
+        _raise_http_error(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            error_code="unsupported_file_type",
+            message="Only PDF input is supported.",
+            context={
+                "file_name": file_name or "unknown",
+                "content_type": content_type or "unknown",
+            },
+        )
+
+    if not file_name:
+        file_name = "uploaded.pdf"
+
+    return file_name
+
+
+def _persist_uploaded_pdf(upload_file: StarletteUploadFile) -> Path:
+    try:
+        upload_file.file.seek(0)
+    except Exception:
+        pass
+
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temp_file:
+            shutil.copyfileobj(upload_file.file, temp_file)
+            temp_path = Path(temp_file.name)
+    except OSError as exc:
+        _raise_http_error(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            error_code="upload_persist_failed",
+            message="Failed to persist uploaded file for processing.",
+            context={"exception_type": exc.__class__.__name__},
+        )
+
+    try:
+        if temp_path.stat().st_size == 0:
+            _raise_http_error(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="empty_upload",
+                message="Uploaded file is empty.",
+            )
+    except OSError as exc:
+        _raise_http_error(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            error_code="upload_persist_failed",
+            message="Failed to inspect uploaded file after persistence.",
+            context={"exception_type": exc.__class__.__name__},
+        )
+
+    return temp_path
+
+
+def _cleanup_temp_file(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError as exc:
+        logger.warning(
+            "process_upload.cleanup_failed temp_path=%s exception_type=%s",
+            str(path),
+            exc.__class__.__name__,
+        )
+
+
+def _resolve_source_row_text(*, row_id: str, source_description: str | None, source_canonical: str | None) -> str:
+    if source_description and source_description.strip():
+        return source_description
+    if source_canonical and source_canonical.strip():
+        return source_canonical
+    return row_id
+
+
+def _resolve_unmatched_reason(error_row: Any) -> str:
+    for value in (
+        getattr(error_row, "reason", None),
+        getattr(error_row, "exception_reason", None),
+        getattr(error_row, "diagnostic_summary", None),
+        getattr(error_row, "failure_stage", None),
+    ):
+        if value and str(value).strip():
+            return str(value)
+    return "no confident match"
+
+
+def _summarize_errors(errors: list[ProcessError]) -> str | None:
+    if not errors:
+        return None
+    message = "; ".join(f"{error.error_type}: {error.message}" for error in errors[:3])
+    if len(errors) > 3:
+        message = f"{message}; ..."
+    return message or "processing error"
+
+
+def _map_n8n_response(*, file_name: str, response: ProcessResponse) -> N8NProcessResponse:
+    matched_rows = [
+        N8NMatchedRow(
+            source_row=_resolve_source_row_text(
+                row_id=approved_row.row_id,
+                source_description=approved_row.source_description,
+                source_canonical=approved_row.source_canonical_description,
+            ),
+            proxy_code=approved_row.selected_proxy_code,
+            proxy_description=approved_row.selected_proxy_description,
+            confidence=approved_row.confidence,
+        )
+        for approved_row in response.approved_rows
+    ]
+    unmatched_rows = [
+        N8NUnmatchedRow(
+            source_row=_resolve_source_row_text(
+                row_id=needs_row.row_id,
+                source_description=needs_row.source_description,
+                source_canonical=needs_row.source_canonical_description,
+            ),
+            reason=_resolve_unmatched_reason(needs_row),
+        )
+        for needs_row in response.needs_approval_rows
+    ]
+
+    return N8NProcessResponse(
+        file_name=file_name,
+        matched_rows=matched_rows,
+        unmatched_rows=unmatched_rows,
+        error=_summarize_errors(response.errors),
+    )
+
+
 def process_pipeline_request(payload: ProcessRequest) -> ProcessResponse:
     started_at = perf_counter()
     requested_mode = payload.mode.value if hasattr(payload.mode, "value") else str(payload.mode)
@@ -324,6 +467,71 @@ def process_pipeline_request(payload: ProcessRequest) -> ProcessResponse:
             message="Unexpected internal service error.",
             context={"exception_type": exc.__class__.__name__},
         )
+
+
+def process_pipeline_upload_request(
+    *,
+    upload_file: StarletteUploadFile,
+    mode: ProcessingMode,
+) -> N8NProcessResponse:
+    started_at = perf_counter()
+    requested_mode = mode.value if hasattr(mode, "value") else str(mode)
+    file_name = _validate_uploaded_pdf(upload_file)
+    temp_path: Path | None = None
+
+    logger.info(
+        "process_upload.start file_name=%s mode=%s",
+        file_name,
+        requested_mode,
+    )
+
+    try:
+        temp_path = _persist_uploaded_pdf(upload_file)
+        process_response = process_pipeline_request(
+            ProcessRequest(file_path=str(temp_path), mode=mode)
+        )
+        response = _map_n8n_response(file_name=file_name, response=process_response)
+
+        duration_ms = int((perf_counter() - started_at) * 1000)
+        logger.info(
+            "process_upload.end file_name=%s mode=%s matched_rows=%d unmatched_rows=%d "
+            "duration_ms=%d error=%s",
+            file_name,
+            requested_mode,
+            len(response.matched_rows),
+            len(response.unmatched_rows),
+            duration_ms,
+            response.error or "none",
+        )
+        return response
+    except HTTPException as exc:
+        duration_ms = int((perf_counter() - started_at) * 1000)
+        logger.warning(
+            "process_upload.fail file_name=%s mode=%s http_status=%d duration_ms=%d detail=%s",
+            file_name,
+            requested_mode,
+            exc.status_code,
+            duration_ms,
+            exc.detail,
+        )
+        raise
+    except Exception as exc:
+        duration_ms = int((perf_counter() - started_at) * 1000)
+        logger.exception(
+            "process_upload.fail_unhandled file_name=%s mode=%s duration_ms=%d exception_type=%s",
+            file_name,
+            requested_mode,
+            duration_ms,
+            exc.__class__.__name__,
+        )
+        _raise_http_error(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            error_code="internal_service_error",
+            message="Unexpected internal service error.",
+            context={"exception_type": exc.__class__.__name__},
+        )
+    finally:
+        _cleanup_temp_file(temp_path)
 
 
 def process_pipeline_folder_request(payload: ProcessFolderRequest) -> ProcessFolderResponse:

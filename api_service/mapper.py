@@ -85,6 +85,7 @@ def _build_approved_row(
         confidence=match_result.confidence,
         selected_proxy_id=int(match_result.selected_proxy),
         selected_proxy_code=proxy_item.proxy_code if proxy_item is not None else None,
+        selected_proxy_description=proxy_item.description if proxy_item is not None else None,
         source_department=source_row.dept_id if source_row is not None else None,
         source_description=source_row.raw_description if source_row is not None else None,
         source_canonical_description=(

@@ -52,6 +52,11 @@ Main API endpoints:
 
 - `Authorization: Bearer ${API_BEARER_TOKEN}`
 
+`POST /v1/process` supports two input modes:
+
+- `multipart/form-data` with field `file` (PDF upload, n8n-friendly)
+- `application/json` with `{"file_path":"<absolute_path>","mode":"full|parse_only"}` (legacy)
+
 ## Where main pipeline logic lives
 
 - `run_pipeline.py` orchestrates parse-only and full pipeline runs.
@@ -59,12 +64,31 @@ Main API endpoints:
 
 ## Run API locally
 
+Use one port value consistently for startup and requests.
+Example: if you start on `8001`, use `http://127.0.0.1:8001/...` in every curl/docs URL.
+
+Linux/macOS (bash):
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-set -a; source .env; set +a
-uvicorn api_service.main:app --host ${API_HOST} --port ${API_PORT}
+export API_BEARER_TOKEN="change-me"
+export API_HOST="0.0.0.0"
+export API_PORT="8001"
+uvicorn api_service.main:app --host "${API_HOST}" --port "${API_PORT}"
+```
+
+Windows (PowerShell):
+
+```powershell
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+$env:API_BEARER_TOKEN="change-me"
+$env:API_HOST="0.0.0.0"
+$env:API_PORT="8001"
+uvicorn api_service.main:app --host $env:API_HOST --port $env:API_PORT
 ```
 
 Open Swagger UI:
