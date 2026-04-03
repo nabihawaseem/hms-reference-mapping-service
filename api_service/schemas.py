@@ -18,8 +18,8 @@ class ProcessRequest(BaseModel):
         description="Path to an existing PDF file on the local filesystem.",
     )
     mode: ProcessingMode = Field(
-        ...,
-        description="Pipeline mode. Allowed values: full, parse_only.",
+        default=ProcessingMode.full,
+        description="Pipeline mode. Allowed values: full, parse_only. Defaults to full.",
     )
 
 

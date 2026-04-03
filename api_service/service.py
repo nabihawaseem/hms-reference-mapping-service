@@ -39,6 +39,9 @@ _SUMMARY_FIELDS = (
     "approved_rows",
     "needs_approval_rows",
 )
+_ALLOWED_DOWNLOADS_BASE_DIR = Path(
+    "/data/project_files/PDS/Expriments/outlook-mail-service/downloads"
+)
 
 
 def _error_detail(
@@ -71,7 +74,12 @@ def _raise_http_error(
     )
 
 
-def _validate_file_path(file_path: str) -> Path:
+def _validate_file_path(
+    file_path: str,
+    *,
+    require_absolute_path: bool = False,
+    allowed_base_dir: Path | None = None,
+) -> Path:
     cleaned_path = str(file_path).strip()
     if not cleaned_path:
         _raise_http_error(
@@ -81,13 +89,24 @@ def _validate_file_path(file_path: str) -> Path:
         )
 
     try:
-        path = Path(cleaned_path).expanduser()
+        path = Path(cleaned_path)
     except (TypeError, ValueError, OSError) as exc:
         _raise_http_error(
             status_code=status.HTTP_400_BAD_REQUEST,
             error_code="invalid_file_path",
             message="Invalid file_path.",
             context={"file_path": cleaned_path, "exception_type": exc.__class__.__name__},
+        )
+
+    if not require_absolute_path:
+        path = path.expanduser()
+
+    if require_absolute_path and not path.is_absolute():
+        _raise_http_error(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            error_code="invalid_file_path",
+            message="file_path must be an absolute path.",
+            context={"file_path": str(path)},
         )
 
     if path.suffix.lower() != ".pdf":
@@ -98,34 +117,61 @@ def _validate_file_path(file_path: str) -> Path:
             context={"file_path": str(path)},
         )
 
-    if not path.exists():
+    resolved_path = path
+    if allowed_base_dir is not None:
+        try:
+            resolved_base_dir = allowed_base_dir.resolve(strict=False)
+            resolved_path = path.resolve(strict=False)
+        except OSError as exc:
+            _raise_http_error(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="invalid_file_path",
+                message="Invalid file_path.",
+                context={"file_path": str(path), "exception_type": exc.__class__.__name__},
+            )
+
+        try:
+            resolved_path.relative_to(resolved_base_dir)
+        except ValueError:
+            _raise_http_error(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                error_code="path_outside_allowed_directory",
+                message="file_path must be under the allowed downloads directory.",
+                context={
+                    "file_path": str(path),
+                    "resolved_file_path": str(resolved_path),
+                    "allowed_base_dir": str(resolved_base_dir),
+                },
+            )
+
+    if not resolved_path.exists():
         _raise_http_error(
-            status_code=status.HTTP_404_NOT_FOUND,
+            status_code=status.HTTP_400_BAD_REQUEST,
             error_code="file_not_found",
-            message="File not found.",
-            context={"file_path": str(path)},
+            message="File does not exist.",
+            context={"file_path": str(resolved_path)},
         )
 
-    if not path.is_file():
+    if not resolved_path.is_file():
         _raise_http_error(
             status_code=status.HTTP_400_BAD_REQUEST,
             error_code="invalid_file_path",
-            message="Invalid file_path (not a file).",
-            context={"file_path": str(path)},
+            message="file_path must point to a regular file.",
+            context={"file_path": str(resolved_path)},
         )
 
     try:
-        with path.open("rb"):
+        with resolved_path.open("rb"):
             pass
     except OSError as exc:
         _raise_http_error(
             status_code=status.HTTP_400_BAD_REQUEST,
             error_code="file_unreadable",
             message="File exists but is not readable.",
-            context={"file_path": str(path), "exception_type": exc.__class__.__name__},
+            context={"file_path": str(resolved_path), "exception_type": exc.__class__.__name__},
         )
 
-    return path
+    return resolved_path
 
 
 def _validate_input_folder(input_folder: str) -> Path:
@@ -397,7 +443,12 @@ def _map_n8n_response(*, file_name: str, response: ProcessResponse) -> N8NProces
     )
 
 
-def process_pipeline_request(payload: ProcessRequest) -> ProcessResponse:
+def process_pipeline_request(
+    payload: ProcessRequest,
+    *,
+    require_absolute_path: bool = False,
+    allowed_base_dir: Path | None = None,
+) -> ProcessResponse:
     started_at = perf_counter()
     requested_mode = payload.mode.value if hasattr(payload.mode, "value") else str(payload.mode)
     requested_file_path = str(payload.file_path)
@@ -409,7 +460,11 @@ def process_pipeline_request(payload: ProcessRequest) -> ProcessResponse:
     )
 
     try:
-        path = _validate_file_path(payload.file_path)
+        path = _validate_file_path(
+            payload.file_path,
+            require_absolute_path=require_absolute_path,
+            allowed_base_dir=allowed_base_dir,
+        )
         result = _execute_pipeline(path, payload.mode)
 
         try:
@@ -467,6 +522,14 @@ def process_pipeline_request(payload: ProcessRequest) -> ProcessResponse:
             message="Unexpected internal service error.",
             context={"exception_type": exc.__class__.__name__},
         )
+
+
+def process_pipeline_server_file_request(payload: ProcessRequest) -> ProcessResponse:
+    return process_pipeline_request(
+        payload,
+        require_absolute_path=True,
+        allowed_base_dir=_ALLOWED_DOWNLOADS_BASE_DIR,
+    )
 
 
 def process_pipeline_upload_request(
