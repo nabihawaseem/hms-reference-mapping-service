@@ -74,7 +74,7 @@ class ApprovedRowResponse(BaseModel):
     proxy: int | None = None
     proxy_description: str | None = None
     rg: str | None = None
-    gen_id: int | None = None
+    gen_id: str | None = None
     january: int | None = None
     february: int | None = None
     march: int | None = None
@@ -110,7 +110,7 @@ class NeedsApprovalRowResponse(BaseModel):
     proxy: int | None = None
     proxy_description: str | None = None
     rg: str | None = None
-    gen_id: int | None = None
+    gen_id: str | None = None
     january: int | None = None
     february: int | None = None
     march: int | None = None

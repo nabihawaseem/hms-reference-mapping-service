@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from models.match_models import MatchCandidate, MatchResult
 from models.proxy_models import ProxyItem
@@ -35,6 +36,57 @@ _CALENDAR_MONTHS = (
     "november",
     "december",
 )
+_RG_TAIL_TOKEN = r"(?:SC|DC|CL|PH|STCL|LT)"
+_RG_PATTERN = re.compile(
+    rf"(?P<needle>\d+(?:\.\d+)?N)\s*(?P<inch>\d+(?:\.\d+)?\"?)\s*(?P<tail>{_RG_TAIL_TOKEN}(?:\s*{_RG_TAIL_TOKEN})*)",
+    re.IGNORECASE,
+)
+_RG_FALLBACK_PATTERN = re.compile(
+    r"(?P<needle>\d+(?:\.\d+)?N)\s*(?P<inch>\d+(?:\.\d+)?\"?)",
+    re.IGNORECASE,
+)
+
+
+def _resolve_gen_id(match_result: MatchResult | None) -> str | None:
+    if match_result is None:
+        return None
+
+    if match_result.gen_id is not None:
+        return str(match_result.gen_id)
+
+    if match_result.gen_ids:
+        return " | ".join(str(gen_id) for gen_id in match_result.gen_ids)
+
+    return None
+
+
+def _resolve_rg(proxy_item: ProxyItem | None) -> str | None:
+    if proxy_item is None:
+        return None
+
+    description = str(proxy_item.description or "").upper()
+    if not description:
+        return None
+
+    matches = list(_RG_PATTERN.finditer(description))
+    if matches:
+        rg_match = matches[-1]
+        needle = rg_match.group("needle").upper()
+        inch = rg_match.group("inch")
+        tail_tokens = re.findall(_RG_TAIL_TOKEN, rg_match.group("tail").upper())
+        if tail_tokens:
+            inch_style_separator = "" if inch.endswith('"') else " "
+            return f"{needle} {inch}{inch_style_separator}{tail_tokens[0]}" + (
+                f" {' '.join(tail_tokens[1:])}" if len(tail_tokens) > 1 else ""
+            )
+        return f"{needle} {inch}"
+
+    fallback_matches = list(_RG_FALLBACK_PATTERN.finditer(description))
+    if fallback_matches:
+        rg_match = fallback_matches[-1]
+        return f"{rg_match.group('needle').upper()} {rg_match.group('inch')}"
+
+    return None
 
 
 def _month_amounts(source_row: ParsedSourceRow | None) -> dict[str, int | None]:
@@ -121,6 +173,8 @@ def _build_approved_row(
     selected_proxy_id = int(match_result.selected_proxy)
     selected_proxy_code = proxy_item.proxy_code if proxy_item is not None else None
     selected_proxy_description = proxy_item.description if proxy_item is not None else None
+    rg_value = _resolve_rg(proxy_item)
+    gen_id_value = _resolve_gen_id(match_result)
 
     return ApprovedRowResponse(
         row_id=match_result.row_id,
@@ -143,8 +197,8 @@ def _build_approved_row(
         description=source_description,
         proxy=selected_proxy_id,
         proxy_description=selected_proxy_description,
-        rg=selected_proxy_code,
-        gen_id=match_result.gen_id,
+        rg=rg_value,
+        gen_id=gen_id_value,
         january=month_amounts["january"],
         february=month_amounts["february"],
         march=month_amounts["march"],
@@ -176,6 +230,8 @@ def _build_needs_approval_row(
     source_description = source_row.raw_description if source_row is not None else None
     selected_proxy_code = proxy_item.proxy_code if proxy_item is not None else None
     selected_proxy_description = proxy_item.description if proxy_item is not None else None
+    rg_value = _resolve_rg(proxy_item)
+    gen_id_value = _resolve_gen_id(match_result)
 
     return NeedsApprovalRowResponse(
         row_id=match_result.row_id,
@@ -198,8 +254,8 @@ def _build_needs_approval_row(
         description=source_description,
         proxy=match_result.selected_proxy,
         proxy_description=selected_proxy_description,
-        rg=selected_proxy_code,
-        gen_id=match_result.gen_id,
+        rg=rg_value,
+        gen_id=gen_id_value,
         january=month_amounts["january"],
         february=month_amounts["february"],
         march=month_amounts["march"],
