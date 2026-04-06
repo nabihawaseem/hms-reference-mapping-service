@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from models.match_models import MatchCandidate, MatchResult
 from models.proxy_models import ProxyItem
 from models.source_models import ParsedSourceRow
@@ -19,6 +21,40 @@ from .schemas import (
 # Business requirement: only these decision stages are considered approved.
 # Any other outcome (including exact_match) is treated as needs_approval.
 _APPROVED_DECISION_STAGES = {"cache_match", "direct_match", "family_match"}
+_CALENDAR_MONTHS = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+
+
+def _month_amounts(source_row: ParsedSourceRow | None) -> dict[str, int | None]:
+    month_amounts: dict[str, int | None] = {month_name: None for month_name in _CALENDAR_MONTHS}
+    if source_row is None:
+        return month_amounts
+
+    for amount_record in source_row.period_amount_records:
+        month_name = str(amount_record.month_name or "").strip().lower()
+        if month_name not in month_amounts:
+            continue
+
+        current_value = month_amounts[month_name]
+        if current_value is None:
+            month_amounts[month_name] = int(amount_record.amount)
+            continue
+
+        month_amounts[month_name] = int(current_value) + int(amount_record.amount)
+
+    return month_amounts
 
 
 def _map_candidate(candidate: MatchCandidate) -> CandidateResponse:
@@ -76,21 +112,52 @@ def _build_approved_row(
     match_result: MatchResult,
     source_row: ParsedSourceRow | None,
     proxy_item: ProxyItem | None,
+    *,
+    document_name: str | None,
 ) -> ApprovedRowResponse:
+    month_amounts = _month_amounts(source_row)
+    source_department = source_row.dept_id if source_row is not None else None
+    source_description = source_row.raw_description if source_row is not None else None
+    selected_proxy_id = int(match_result.selected_proxy)
+    selected_proxy_code = proxy_item.proxy_code if proxy_item is not None else None
+    selected_proxy_description = proxy_item.description if proxy_item is not None else None
+
     return ApprovedRowResponse(
         row_id=match_result.row_id,
         status=match_result.status,
+        approval_status="approved",
         decision_stage=match_result.decision_stage,
         reason=match_result.reason,
+        match_reason=match_result.reason,
         confidence=match_result.confidence,
-        selected_proxy_id=int(match_result.selected_proxy),
-        selected_proxy_code=proxy_item.proxy_code if proxy_item is not None else None,
-        selected_proxy_description=proxy_item.description if proxy_item is not None else None,
-        source_department=source_row.dept_id if source_row is not None else None,
-        source_description=source_row.raw_description if source_row is not None else None,
+        selected_proxy_id=selected_proxy_id,
+        selected_proxy_code=selected_proxy_code,
+        selected_proxy_description=selected_proxy_description,
+        source_department=source_department,
+        source_description=source_description,
         source_canonical_description=(
             source_row.canonical_description if source_row is not None else None
         ),
+        document_name=document_name,
+        department=source_department,
+        description=source_description,
+        proxy=selected_proxy_id,
+        proxy_description=selected_proxy_description,
+        rg=selected_proxy_code,
+        gen_id=match_result.gen_id,
+        january=month_amounts["january"],
+        february=month_amounts["february"],
+        march=month_amounts["march"],
+        april=month_amounts["april"],
+        may=month_amounts["may"],
+        june=month_amounts["june"],
+        july=month_amounts["july"],
+        august=month_amounts["august"],
+        september=month_amounts["september"],
+        october=month_amounts["october"],
+        november=month_amounts["november"],
+        december=month_amounts["december"],
+        total=source_row.row_total if source_row is not None else None,
     )
 
 
@@ -98,22 +165,54 @@ def _build_needs_approval_row(
     match_result: MatchResult,
     source_row: ParsedSourceRow | None,
     exception_row: ExceptionRow | None,
+    proxy_item: ProxyItem | None,
+    *,
+    document_name: str | None,
 ) -> NeedsApprovalRowResponse:
     fallback_candidates = exception_row.top_candidates if exception_row is not None else []
     top_candidates = match_result.top_candidates or fallback_candidates
+    month_amounts = _month_amounts(source_row)
+    source_department = source_row.dept_id if source_row is not None else None
+    source_description = source_row.raw_description if source_row is not None else None
+    selected_proxy_code = proxy_item.proxy_code if proxy_item is not None else None
+    selected_proxy_description = proxy_item.description if proxy_item is not None else None
 
     return NeedsApprovalRowResponse(
         row_id=match_result.row_id,
         status=match_result.status,
+        approval_status="unapproved",
         decision_stage=match_result.decision_stage,
         reason=match_result.reason,
+        match_reason=match_result.reason,
         confidence=match_result.confidence,
         selected_proxy_id=match_result.selected_proxy,
-        source_department=source_row.dept_id if source_row is not None else None,
-        source_description=source_row.raw_description if source_row is not None else None,
+        selected_proxy_code=selected_proxy_code,
+        selected_proxy_description=selected_proxy_description,
+        source_department=source_department,
+        source_description=source_description,
         source_canonical_description=(
             source_row.canonical_description if source_row is not None else None
         ),
+        document_name=document_name,
+        department=source_department,
+        description=source_description,
+        proxy=match_result.selected_proxy,
+        proxy_description=selected_proxy_description,
+        rg=selected_proxy_code,
+        gen_id=match_result.gen_id,
+        january=month_amounts["january"],
+        february=month_amounts["february"],
+        march=month_amounts["march"],
+        april=month_amounts["april"],
+        may=month_amounts["may"],
+        june=month_amounts["june"],
+        july=month_amounts["july"],
+        august=month_amounts["august"],
+        september=month_amounts["september"],
+        october=month_amounts["october"],
+        november=month_amounts["november"],
+        december=month_amounts["december"],
+        total=source_row.row_total if source_row is not None else None,
         top_candidates=[_map_candidate(candidate) for candidate in top_candidates],
         exception_reason=exception_row.reason if exception_row is not None else None,
         failure_stage=exception_row.failure_stage if exception_row is not None else None,
@@ -132,19 +231,49 @@ def _build_needs_approval_row(
 def _build_exception_only_needs_approval_row(
     exception_row: ExceptionRow,
     source_row: ParsedSourceRow | None,
+    *,
+    document_name: str | None,
 ) -> NeedsApprovalRowResponse:
+    month_amounts = _month_amounts(source_row)
+    source_department = source_row.dept_id if source_row is not None else None
+    source_description = source_row.raw_description if source_row is not None else None
+
     return NeedsApprovalRowResponse(
         row_id=exception_row.row_id,
         status=exception_row.match_status,
+        approval_status="unapproved",
         decision_stage=None,
-        reason=None,
+        reason=exception_row.reason,
+        match_reason=exception_row.reason,
         confidence=None,
         selected_proxy_id=None,
-        source_department=source_row.dept_id if source_row is not None else None,
-        source_description=source_row.raw_description if source_row is not None else None,
+        selected_proxy_code=None,
+        selected_proxy_description=None,
+        source_department=source_department,
+        source_description=source_description,
         source_canonical_description=(
             source_row.canonical_description if source_row is not None else None
         ),
+        document_name=document_name,
+        department=source_department,
+        description=source_description,
+        proxy=None,
+        proxy_description=None,
+        rg=None,
+        gen_id=None,
+        january=month_amounts["january"],
+        february=month_amounts["february"],
+        march=month_amounts["march"],
+        april=month_amounts["april"],
+        may=month_amounts["may"],
+        june=month_amounts["june"],
+        july=month_amounts["july"],
+        august=month_amounts["august"],
+        september=month_amounts["september"],
+        october=month_amounts["october"],
+        november=month_amounts["november"],
+        december=month_amounts["december"],
+        total=source_row.row_total if source_row is not None else None,
         top_candidates=[_map_candidate(candidate) for candidate in exception_row.top_candidates],
         exception_reason=exception_row.reason,
         failure_stage=exception_row.failure_stage,
@@ -179,6 +308,7 @@ def map_process_response(
     source_lookup = {row.row_id: row for row in result.source_rows}
     proxy_lookup = {proxy.proxy_id: proxy for proxy in result.proxy_items}
     exception_lookup = {row.row_id: row for row in result.exception_rows}
+    document_name = Path(file_path).name if file_path else None
 
     approved_rows: list[ApprovedRowResponse] = []
     needs_approval_rows: list[NeedsApprovalRowResponse] = []
@@ -194,7 +324,14 @@ def map_process_response(
         )
 
         if _is_approved_match(match_result, exception_row):
-            approved_rows.append(_build_approved_row(match_result, source_row, selected_proxy))
+            approved_rows.append(
+                _build_approved_row(
+                    match_result,
+                    source_row,
+                    selected_proxy,
+                    document_name=document_name,
+                )
+            )
             continue
 
         needs_approval_rows.append(
@@ -202,6 +339,8 @@ def map_process_response(
                 match_result=match_result,
                 source_row=source_row,
                 exception_row=exception_row,
+                proxy_item=selected_proxy,
+                document_name=document_name,
             )
         )
         needs_approval_ids.add(match_result.row_id)
@@ -215,6 +354,7 @@ def map_process_response(
             _build_exception_only_needs_approval_row(
                 exception_row=exception_row,
                 source_row=source_row,
+                document_name=document_name,
             )
         )
         needs_approval_ids.add(exception_row.row_id)

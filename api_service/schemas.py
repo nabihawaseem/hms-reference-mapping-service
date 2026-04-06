@@ -57,8 +57,10 @@ class CandidateResponse(BaseModel):
 class ApprovedRowResponse(BaseModel):
     row_id: str
     status: str
+    approval_status: str
     decision_stage: str
     reason: str
+    match_reason: str
     confidence: float
     selected_proxy_id: int
     selected_proxy_code: str | None = None
@@ -66,18 +68,62 @@ class ApprovedRowResponse(BaseModel):
     source_department: str | None = None
     source_description: str | None = None
     source_canonical_description: str | None = None
+    document_name: str | None = None
+    department: str | None = None
+    description: str | None = None
+    proxy: int | None = None
+    proxy_description: str | None = None
+    rg: str | None = None
+    gen_id: int | None = None
+    january: int | None = None
+    february: int | None = None
+    march: int | None = None
+    april: int | None = None
+    may: int | None = None
+    june: int | None = None
+    july: int | None = None
+    august: int | None = None
+    september: int | None = None
+    october: int | None = None
+    november: int | None = None
+    december: int | None = None
+    total: int | None = None
 
 
 class NeedsApprovalRowResponse(BaseModel):
     row_id: str
     status: str
+    approval_status: str
     decision_stage: str | None = None
     reason: str | None = None
+    match_reason: str | None = None
     confidence: float | None = None
     selected_proxy_id: int | None = None
+    selected_proxy_code: str | None = None
+    selected_proxy_description: str | None = None
     source_department: str | None = None
     source_description: str | None = None
     source_canonical_description: str | None = None
+    document_name: str | None = None
+    department: str | None = None
+    description: str | None = None
+    proxy: int | None = None
+    proxy_description: str | None = None
+    rg: str | None = None
+    gen_id: int | None = None
+    january: int | None = None
+    february: int | None = None
+    march: int | None = None
+    april: int | None = None
+    may: int | None = None
+    june: int | None = None
+    july: int | None = None
+    august: int | None = None
+    september: int | None = None
+    october: int | None = None
+    november: int | None = None
+    december: int | None = None
+    total: int | None = None
     top_candidates: list[CandidateResponse] = Field(default_factory=list)
     exception_reason: str | None = None
     failure_stage: str | None = None
