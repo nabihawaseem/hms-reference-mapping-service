@@ -55,6 +55,9 @@ class ParsedSourceRow(BaseModel):
     source_bottom: float | None = None
     validation_flags: list[str] = Field(default_factory=list)
     period_amount_records: list[SourcePeriodAmount] = Field(default_factory=list)
+    pair_pack: int = 1
+    monthly_values: dict[str, float] = Field(default_factory=dict)
+    monthly_adjusted_values: dict[str, float] = Field(default_factory=dict)
     pack_size: str | None = None
     color: str | None = None
     segment: str | None = None

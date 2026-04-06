@@ -15,6 +15,21 @@ from utils.decorators import log_step, time_execution
 MST_SHEET = "HOMS_ROENTRY_MST"
 DTL_SHEET = "HOMS_ROENTRY_DTL"
 SUB_SHEET = "HOMS_ROENTRY_SUB"
+_MONTH_COLUMNS = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+_MONTH_ADJ_COLUMNS = tuple(f"{month_name}_adj" for month_name in _MONTH_COLUMNS)
 
 _MST_COLUMNS = [
     "ROENTRY_ID",
@@ -39,6 +54,9 @@ _DTL_COLUMNS = [
     "RAW_DESCRIPTION",
     "CANONICAL_DESCRIPTION",
     "PACK_SIZE",
+    "PAIR_PACK",
+    *_MONTH_COLUMNS,
+    *_MONTH_ADJ_COLUMNS,
     "COLOR",
     "SEGMENT",
     "LENGTH_CATEGORY",
@@ -231,6 +249,15 @@ def build_ro_payload(
                 "RAW_DESCRIPTION": source_row.raw_description,
                 "CANONICAL_DESCRIPTION": source_row.canonical_description,
                 "PACK_SIZE": source_row.pack_size,
+                "PAIR_PACK": source_row.pair_pack,
+                **{
+                    month_name: source_row.monthly_values.get(month_name)
+                    for month_name in _MONTH_COLUMNS
+                },
+                **{
+                    month_name: source_row.monthly_adjusted_values.get(month_name)
+                    for month_name in _MONTH_ADJ_COLUMNS
+                },
                 "COLOR": source_row.color,
                 "SEGMENT": source_row.segment,
                 "LENGTH_CATEGORY": source_row.length_category,

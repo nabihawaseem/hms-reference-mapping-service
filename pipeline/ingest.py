@@ -20,8 +20,23 @@ _ROW_ID_WIDTH = 4
 _SOURCE_PAGE_INDEX = 1
 _STYLE_DESCRIPTION_HEADER = "STYLE DESCRIPTION"
 _PACK_SIZE_PATTERN = re.compile(r"\b\d+\s*(PK|PP|PPK)\b", re.IGNORECASE)
+_PAIR_PACK_EXTRACT_PATTERN = re.compile(r"(\d+)\s*PK", re.IGNORECASE)
 _DEPARTMENT_PREFIX_PATTERN = re.compile(r"^(D\d+)\b\s*", re.IGNORECASE)
 _TRAILING_NUMERIC_TOKEN_PATTERN = re.compile(r"^[\d,]+(?:\.\d+)?$")
+_MONTH_COLUMNS = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
 _HEADER_PATTERNS = (
     re.compile(r"\bSUPPLIER\b", re.IGNORECASE),
     re.compile(r"\bQTYEUROPE\b", re.IGNORECASE),
@@ -80,6 +95,17 @@ def _coerce_dict_of_ints(value: Any) -> dict[str, int]:
     if not isinstance(value, dict):
         return {}
     return {str(key): int(item) for key, item in value.items()}
+
+
+def _coerce_dict_of_floats(value: Any) -> dict[str, float]:
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, float] = {}
+    for key, item in value.items():
+        numeric = _coerce_optional_float(item)
+        if numeric is not None:
+            result[str(key)] = numeric
+    return result
 
 
 def _coerce_string_list(value: Any) -> list[str]:
@@ -241,6 +267,87 @@ def _build_period_amount_records(
     return records
 
 
+def _derive_monthly_values_from_period_records(frame: pd.DataFrame) -> pd.DataFrame:
+    empty_months = pd.DataFrame(index=frame.index, columns=_MONTH_COLUMNS, dtype="float64")
+    if "period_amount_records" not in frame.columns:
+        return empty_months
+
+    exploded_records = frame["period_amount_records"].explode()
+    if exploded_records.empty:
+        return empty_months
+
+    normalized_records = exploded_records.dropna().map(
+        lambda item: item.model_dump(mode="python")
+        if isinstance(item, SourcePeriodAmount)
+        else item
+        if isinstance(item, dict)
+        else {}
+    )
+    if normalized_records.empty:
+        return empty_months
+
+    records_frame = pd.DataFrame(normalized_records.tolist(), index=normalized_records.index)
+    if "month_name" not in records_frame.columns or "amount" not in records_frame.columns:
+        return empty_months
+
+    records_frame["month_name"] = records_frame["month_name"].astype(str)
+    records_frame["amount"] = pd.to_numeric(records_frame["amount"], errors="coerce")
+    records_frame = records_frame[
+        records_frame["month_name"].isin(_MONTH_COLUMNS)
+    ].dropna(subset=["amount"])
+    if records_frame.empty:
+        return empty_months
+
+    monthly_totals = (
+        records_frame.groupby([records_frame.index, "month_name"])["amount"]
+        .sum()
+        .unstack("month_name")
+        .reindex(index=frame.index)
+        .reindex(columns=_MONTH_COLUMNS)
+    )
+    return monthly_totals.astype("float64")
+
+
+def add_pair_pack_adjustments(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a copied dataframe with pair_pack and monthly adjusted columns."""
+    frame = df.copy()
+    frame.attrs = dict(df.attrs)
+
+    if "Description" in frame.columns:
+        description_series = frame["Description"]
+    elif "raw_description" in frame.columns:
+        description_series = frame["raw_description"]
+    else:
+        description_series = pd.Series(index=frame.index, dtype=object)
+
+    extracted_pair_pack = description_series.fillna("").astype(str).str.extract(
+        _PAIR_PACK_EXTRACT_PATTERN,
+        expand=False,
+    )
+    frame["pair_pack"] = (
+        pd.to_numeric(extracted_pair_pack, errors="coerce")
+        .fillna(1)
+        .astype("int64")
+    )
+
+    monthly_values_from_columns = (
+        frame.reindex(columns=_MONTH_COLUMNS)
+        .apply(pd.to_numeric, errors="coerce")
+    )
+    monthly_values_from_records = _derive_monthly_values_from_period_records(frame)
+    monthly_values = monthly_values_from_columns.combine_first(monthly_values_from_records).fillna(0.0)
+    for month_name in _MONTH_COLUMNS:
+        if month_name not in frame.columns:
+            frame[month_name] = monthly_values[month_name]
+
+    adjusted_values = monthly_values.mul(frame["pair_pack"], axis=0).div(12.0)
+    adjusted_values.columns = [f"{column}_adj" for column in _MONTH_COLUMNS]
+    frame = pd.concat([frame, adjusted_values], axis=1)
+    frame.attrs = dict(df.attrs)
+
+    return frame
+
+
 def load_pdf(file_path: str | Path) -> pd.DataFrame:
     """Read page 2 of a PDF through the dynamic layout parser."""
     source_path = Path(file_path)
@@ -284,7 +391,7 @@ def load_pdf(file_path: str | Path) -> pd.DataFrame:
         ],
     )
     frame.attrs["source_document"] = source_document
-    return frame
+    return add_pair_pack_adjustments(frame)
 
 
 def filter_style_rows(df: pd.DataFrame) -> pd.DataFrame:
@@ -353,6 +460,20 @@ def prepare_source_rows(df: pd.DataFrame) -> list[ParsedSourceRow]:
         if not row_id or not raw_description:
             continue
 
+        pair_pack = _coerce_optional_int(record.get("pair_pack"))
+        monthly_values = _coerce_dict_of_floats(
+            {
+                month_name: record.get(month_name)
+                for month_name in _MONTH_COLUMNS
+            }
+        )
+        monthly_adjusted_values = _coerce_dict_of_floats(
+            {
+                f"{month_name}_adj": record.get(f"{month_name}_adj")
+                for month_name in _MONTH_COLUMNS
+            }
+        )
+
         prepared_rows.append(
             ParsedSourceRow(
                 row_id=row_id,
@@ -363,6 +484,9 @@ def prepare_source_rows(df: pd.DataFrame) -> list[ParsedSourceRow]:
                 period_amount_records=_coerce_period_amount_records(
                     record.get("period_amount_records")
                 ),
+                pair_pack=pair_pack if pair_pack is not None else 1,
+                monthly_values=monthly_values,
+                monthly_adjusted_values=monthly_adjusted_values,
                 row_total=_coerce_optional_int(record.get("row_total")),
                 source_y=_coerce_optional_float(record.get("source_y")),
                 source_top=_coerce_optional_float(record.get("source_top")),
@@ -381,31 +505,33 @@ def ingest_source_data(file_path: str | None = None) -> pd.DataFrame:
     if file_path:
         return load_pdf(file_path)
 
-    return pd.DataFrame(
-        [
-            {
-                "row_id": "row-0001",
-                "dept_id": "D15",
-                "raw_description": "BS 5PK WHITE SPORT TERRY TL",
-                "period_amounts": {},
-                "period_amount_records": [],
-                "row_total": None,
-                "source_y": None,
-                "source_top": None,
-                "source_bottom": None,
-                "validation_flags": [],
-            }
-        ],
-        columns=[
-            "row_id",
-            "dept_id",
-            "raw_description",
-            "period_amounts",
-            "period_amount_records",
-            "row_total",
-            "source_y",
-            "source_top",
-            "source_bottom",
-            "validation_flags",
-        ],
+    return add_pair_pack_adjustments(
+        pd.DataFrame(
+            [
+                {
+                    "row_id": "row-0001",
+                    "dept_id": "D15",
+                    "raw_description": "BS 5PK WHITE SPORT TERRY TL",
+                    "period_amounts": {},
+                    "period_amount_records": [],
+                    "row_total": None,
+                    "source_y": None,
+                    "source_top": None,
+                    "source_bottom": None,
+                    "validation_flags": [],
+                }
+            ],
+            columns=[
+                "row_id",
+                "dept_id",
+                "raw_description",
+                "period_amounts",
+                "period_amount_records",
+                "row_total",
+                "source_y",
+                "source_top",
+                "source_bottom",
+                "validation_flags",
+            ],
+        )
     )
