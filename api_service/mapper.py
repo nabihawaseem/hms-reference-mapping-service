@@ -36,6 +36,12 @@ _CALENDAR_MONTHS = (
     "november",
     "december",
 )
+_SOURCE_MONTH_KEYS = tuple(month_name.capitalize() for month_name in _CALENDAR_MONTHS)
+_SOURCE_MONTH_BY_API_MONTH = dict(zip(_CALENDAR_MONTHS, _SOURCE_MONTH_KEYS))
+_SOURCE_ADJ_MONTH_BY_API_MONTH = {
+    api_month: f"{source_month}_adj"
+    for api_month, source_month in _SOURCE_MONTH_BY_API_MONTH.items()
+}
 _RG_TAIL_TOKEN = r"(?:SC|DC|CL|PH|STCL|LT)"
 _RG_PATTERN = re.compile(
     rf"(?P<needle>\d+(?:\.\d+)?N)\s*(?P<inch>\d+(?:\.\d+)?\"?)\s*(?P<tail>{_RG_TAIL_TOKEN}(?:\s*{_RG_TAIL_TOKEN})*)",
@@ -89,24 +95,113 @@ def _resolve_rg(proxy_item: ProxyItem | None) -> str | None:
     return None
 
 
-def _month_amounts(source_row: ParsedSourceRow | None) -> dict[str, int | None]:
-    month_amounts: dict[str, int | None] = {month_name: None for month_name in _CALENDAR_MONTHS}
+def _to_float_or_none(value: object) -> float | None:
+    if value is None:
+        return None
+
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _month_amounts(source_row: ParsedSourceRow | None) -> dict[str, float | None]:
+    month_amounts: dict[str, float | None] = {
+        month_name: None for month_name in _CALENDAR_MONTHS
+    }
     if source_row is None:
         return month_amounts
 
+    resolved_from_monthly_values: set[str] = set()
+    for api_month, source_month in _SOURCE_MONTH_BY_API_MONTH.items():
+        resolved_value = _to_float_or_none(source_row.monthly_values.get(source_month))
+        month_amounts[api_month] = resolved_value
+        if resolved_value is not None:
+            resolved_from_monthly_values.add(api_month)
+
     for amount_record in source_row.period_amount_records:
         month_name = str(amount_record.month_name or "").strip().lower()
-        if month_name not in month_amounts:
+        if month_name not in month_amounts or month_name in resolved_from_monthly_values:
             continue
 
+        amount = float(amount_record.amount)
         current_value = month_amounts[month_name]
         if current_value is None:
-            month_amounts[month_name] = int(amount_record.amount)
+            month_amounts[month_name] = amount
             continue
 
-        month_amounts[month_name] = int(current_value) + int(amount_record.amount)
+        month_amounts[month_name] = current_value + amount
 
     return month_amounts
+
+
+def _adjusted_month_amounts(
+    source_row: ParsedSourceRow | None,
+    month_amounts: dict[str, float | None],
+) -> dict[str, float | None]:
+    adjusted_amounts: dict[str, float | None] = {
+        month_name: None for month_name in _CALENDAR_MONTHS
+    }
+    if source_row is None:
+        return adjusted_amounts
+
+    for api_month, source_adj_month in _SOURCE_ADJ_MONTH_BY_API_MONTH.items():
+        adjusted_amounts[api_month] = _to_float_or_none(
+            source_row.monthly_adjusted_values.get(source_adj_month)
+        )
+
+    pair_pack = source_row.pair_pack if source_row.pair_pack > 0 else 1
+    for month_name, month_value in month_amounts.items():
+        if adjusted_amounts[month_name] is not None or month_value is None:
+            continue
+
+        adjusted_amounts[month_name] = month_value * float(pair_pack) / 12.0
+
+    return adjusted_amounts
+
+
+def _resolve_pair_pack(source_row: ParsedSourceRow | None) -> int | None:
+    if source_row is None:
+        return None
+    if source_row.pair_pack > 0:
+        return source_row.pair_pack
+    return 1
+
+
+def _sum_month_values(values: dict[str, float | None]) -> float | None:
+    resolved_values = [value for value in values.values() if value is not None]
+    if not resolved_values:
+        return None
+    return float(sum(resolved_values))
+
+
+def _resolve_total(
+    source_row: ParsedSourceRow | None,
+    month_amounts: dict[str, float | None],
+) -> float | None:
+    if source_row is None:
+        return None
+    if source_row.row_total is not None:
+        return float(source_row.row_total)
+    return _sum_month_values(month_amounts)
+
+
+def _resolve_adj_total(
+    source_row: ParsedSourceRow | None,
+    adjusted_amounts: dict[str, float | None],
+    total: float | None,
+) -> float | None:
+    adjusted_total = _sum_month_values(adjusted_amounts)
+    if adjusted_total is not None:
+        return adjusted_total
+    if source_row is None or total is None:
+        return None
+
+    pair_pack = _resolve_pair_pack(source_row)
+    if pair_pack is None:
+        return None
+
+    return total * float(pair_pack) / 12.0
 
 
 def _map_candidate(candidate: MatchCandidate) -> CandidateResponse:
@@ -168,6 +263,9 @@ def _build_approved_row(
     document_name: str | None,
 ) -> ApprovedRowResponse:
     month_amounts = _month_amounts(source_row)
+    adjusted_month_amounts = _adjusted_month_amounts(source_row, month_amounts)
+    total = _resolve_total(source_row, month_amounts)
+    adj_total = _resolve_adj_total(source_row, adjusted_month_amounts, total)
     source_department = source_row.dept_id if source_row is not None else None
     source_description = source_row.raw_description if source_row is not None else None
     selected_proxy_id = int(match_result.selected_proxy)
@@ -199,6 +297,7 @@ def _build_approved_row(
         proxy_description=selected_proxy_description,
         rg=rg_value,
         gen_id=gen_id_value,
+        pair_pack=_resolve_pair_pack(source_row),
         january=month_amounts["january"],
         february=month_amounts["february"],
         march=month_amounts["march"],
@@ -211,7 +310,20 @@ def _build_approved_row(
         october=month_amounts["october"],
         november=month_amounts["november"],
         december=month_amounts["december"],
-        total=source_row.row_total if source_row is not None else None,
+        january_adj=adjusted_month_amounts["january"],
+        february_adj=adjusted_month_amounts["february"],
+        march_adj=adjusted_month_amounts["march"],
+        april_adj=adjusted_month_amounts["april"],
+        may_adj=adjusted_month_amounts["may"],
+        june_adj=adjusted_month_amounts["june"],
+        july_adj=adjusted_month_amounts["july"],
+        august_adj=adjusted_month_amounts["august"],
+        september_adj=adjusted_month_amounts["september"],
+        october_adj=adjusted_month_amounts["october"],
+        november_adj=adjusted_month_amounts["november"],
+        december_adj=adjusted_month_amounts["december"],
+        total=total,
+        adj_total=adj_total,
     )
 
 
@@ -226,6 +338,9 @@ def _build_needs_approval_row(
     fallback_candidates = exception_row.top_candidates if exception_row is not None else []
     top_candidates = match_result.top_candidates or fallback_candidates
     month_amounts = _month_amounts(source_row)
+    adjusted_month_amounts = _adjusted_month_amounts(source_row, month_amounts)
+    total = _resolve_total(source_row, month_amounts)
+    adj_total = _resolve_adj_total(source_row, adjusted_month_amounts, total)
     source_department = source_row.dept_id if source_row is not None else None
     source_description = source_row.raw_description if source_row is not None else None
     selected_proxy_code = proxy_item.proxy_code if proxy_item is not None else None
@@ -256,6 +371,7 @@ def _build_needs_approval_row(
         proxy_description=selected_proxy_description,
         rg=rg_value,
         gen_id=gen_id_value,
+        pair_pack=_resolve_pair_pack(source_row),
         january=month_amounts["january"],
         february=month_amounts["february"],
         march=month_amounts["march"],
@@ -268,7 +384,20 @@ def _build_needs_approval_row(
         october=month_amounts["october"],
         november=month_amounts["november"],
         december=month_amounts["december"],
-        total=source_row.row_total if source_row is not None else None,
+        january_adj=adjusted_month_amounts["january"],
+        february_adj=adjusted_month_amounts["february"],
+        march_adj=adjusted_month_amounts["march"],
+        april_adj=adjusted_month_amounts["april"],
+        may_adj=adjusted_month_amounts["may"],
+        june_adj=adjusted_month_amounts["june"],
+        july_adj=adjusted_month_amounts["july"],
+        august_adj=adjusted_month_amounts["august"],
+        september_adj=adjusted_month_amounts["september"],
+        october_adj=adjusted_month_amounts["october"],
+        november_adj=adjusted_month_amounts["november"],
+        december_adj=adjusted_month_amounts["december"],
+        total=total,
+        adj_total=adj_total,
         top_candidates=[_map_candidate(candidate) for candidate in top_candidates],
         exception_reason=exception_row.reason if exception_row is not None else None,
         failure_stage=exception_row.failure_stage if exception_row is not None else None,
@@ -291,6 +420,9 @@ def _build_exception_only_needs_approval_row(
     document_name: str | None,
 ) -> NeedsApprovalRowResponse:
     month_amounts = _month_amounts(source_row)
+    adjusted_month_amounts = _adjusted_month_amounts(source_row, month_amounts)
+    total = _resolve_total(source_row, month_amounts)
+    adj_total = _resolve_adj_total(source_row, adjusted_month_amounts, total)
     source_department = source_row.dept_id if source_row is not None else None
     source_description = source_row.raw_description if source_row is not None else None
 
@@ -317,6 +449,7 @@ def _build_exception_only_needs_approval_row(
         proxy_description=None,
         rg=None,
         gen_id=None,
+        pair_pack=_resolve_pair_pack(source_row),
         january=month_amounts["january"],
         february=month_amounts["february"],
         march=month_amounts["march"],
@@ -329,7 +462,20 @@ def _build_exception_only_needs_approval_row(
         october=month_amounts["october"],
         november=month_amounts["november"],
         december=month_amounts["december"],
-        total=source_row.row_total if source_row is not None else None,
+        january_adj=adjusted_month_amounts["january"],
+        february_adj=adjusted_month_amounts["february"],
+        march_adj=adjusted_month_amounts["march"],
+        april_adj=adjusted_month_amounts["april"],
+        may_adj=adjusted_month_amounts["may"],
+        june_adj=adjusted_month_amounts["june"],
+        july_adj=adjusted_month_amounts["july"],
+        august_adj=adjusted_month_amounts["august"],
+        september_adj=adjusted_month_amounts["september"],
+        october_adj=adjusted_month_amounts["october"],
+        november_adj=adjusted_month_amounts["november"],
+        december_adj=adjusted_month_amounts["december"],
+        total=total,
+        adj_total=adj_total,
         top_candidates=[_map_candidate(candidate) for candidate in exception_row.top_candidates],
         exception_reason=exception_row.reason,
         failure_stage=exception_row.failure_stage,
