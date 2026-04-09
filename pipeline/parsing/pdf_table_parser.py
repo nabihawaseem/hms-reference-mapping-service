@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pdfplumber
 
+from .date_utils import AnchorYearResolution, resolve_anchor_year_from_document_text
 from .geometry import cluster_rows, looks_like_grand_total
 from .header import detect_header_structure, infer_period_columns, infer_total_column
 from .models import Column, DocumentValidation, HeaderStructure, ParsedPage, ParsedRow, Word
@@ -35,12 +36,30 @@ class DynamicPDFTableParser:
                 raise ValueError(
                     f"PDF page index {page_number} is out of range for a {len(pdf.pages)} page file."
                 )
-            return self.parse_page(pdf.pages[page_number], page_number=page_number)
+            anchor_resolution = self._resolve_anchor_year(pdf)
+            parsed_page = self.parse_page(
+                pdf.pages[page_number],
+                page_number=page_number,
+                anchor_year=anchor_resolution.anchor_year,
+            )
+            parsed_page.relevant_buyer_date = anchor_resolution.relevant_buyer_date
+            parsed_page.period_anchor_year = anchor_resolution.anchor_year
+            parsed_page.period_anchor_year_source = anchor_resolution.source
+            parsed_page.document_validation.validation_flags.extend(
+                anchor_resolution.validation_flags
+            )
+            return parsed_page
 
-    def parse_page(self, page: pdfplumber.page.Page, page_number: int | None = None) -> ParsedPage:
+    def parse_page(
+        self,
+        page: pdfplumber.page.Page,
+        page_number: int | None = None,
+        *,
+        anchor_year: int | None = None,
+    ) -> ParsedPage:
         """Parse a single pdfplumber page into period columns, rows, totals, and validations."""
         words = self._clean_words(self._extract_words(page))
-        header = self.detect_header_structure(words)
+        header = self.detect_header_structure(words, anchor_year=anchor_year)
 
         body_words = [
             word
@@ -108,11 +127,22 @@ class DynamicPDFTableParser:
             grand_total=grand_total,
             document_validation=document_validation,
             page_number=page_number,
+            period_anchor_year=anchor_year,
         )
 
-    def detect_header_structure(self, words: list[Word]) -> HeaderStructure:
+    def detect_header_structure(
+        self,
+        words: list[Word],
+        *,
+        anchor_year: int | None = None,
+    ) -> HeaderStructure:
         """Detect the period header row, column boundaries, and body band on the page."""
-        return detect_header_structure(words, y_tolerance=self.y_tolerance, logger=self.logger)
+        return detect_header_structure(
+            words,
+            y_tolerance=self.y_tolerance,
+            logger=self.logger,
+            anchor_year=anchor_year,
+        )
 
     def infer_period_columns(self, header_row_words: list[Word]) -> list[Column]:
         """Infer the period columns from a clustered header row."""
@@ -187,3 +217,15 @@ class DynamicPDFTableParser:
 
     def _clean_words(self, words: list[Word]) -> list[Word]:
         return [word for word in words if word.text]
+
+    def _resolve_anchor_year(self, pdf: pdfplumber.pdf.PDF) -> AnchorYearResolution:
+        document_text = self._extract_document_text(pdf)
+        return resolve_anchor_year_from_document_text(document_text)
+
+    def _extract_document_text(self, pdf: pdfplumber.pdf.PDF) -> str:
+        fragments: list[str] = []
+        for page in pdf.pages:
+            page_text = page.extract_text() or ""
+            if page_text:
+                fragments.append(page_text)
+        return "\n".join(fragments)

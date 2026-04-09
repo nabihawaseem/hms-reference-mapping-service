@@ -24,8 +24,14 @@ class Word:
 class Column:
     name: str
     x_center: float
+    period_label: str | None = None
     x_left: float = 0.0
     x_right: float = 0.0
+    wc_raw: str | None = None
+    we_raw: str | None = None
+    wc_date: str | None = None
+    we_date: str | None = None
+    period_validation_flags: list[str] = field(default_factory=list)
     raw_start_date: str | None = None
     raw_end_date: str | None = None
     start_date: str | None = None
@@ -73,3 +79,6 @@ class ParsedPage:
     grand_total: dict[str, int] | None
     document_validation: DocumentValidation
     page_number: int | None = None
+    relevant_buyer_date: str | None = None
+    period_anchor_year: int | None = None
+    period_anchor_year_source: str | None = None

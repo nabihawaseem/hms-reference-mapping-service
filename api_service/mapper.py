@@ -13,6 +13,7 @@ from .schemas import (
     ApprovedRowResponse,
     CandidateResponse,
     NeedsApprovalRowResponse,
+    PeriodAmountRecordResponse,
     ProcessError,
     ProcessResponse,
     ProcessSummary,
@@ -227,6 +228,26 @@ def _map_pipeline_error(error: object) -> ProcessError:
     return ProcessError(error_type=error.__class__.__name__, message=str(error), context={})
 
 
+def _period_amount_records(source_row: ParsedSourceRow | None) -> list[PeriodAmountRecordResponse]:
+    if source_row is None:
+        return []
+
+    records: list[PeriodAmountRecordResponse] = []
+    for amount_record in source_row.period_amount_records:
+        records.append(
+            PeriodAmountRecordResponse(
+                period_id=amount_record.period_id,
+                period_label=amount_record.period_label,
+                wc_raw=amount_record.wc_raw,
+                we_raw=amount_record.we_raw,
+                wc_date=amount_record.wc_date,
+                we_date=amount_record.we_date,
+                amount=int(amount_record.amount),
+            )
+        )
+    return records
+
+
 def _build_summary(
     result: PipelineRunResult,
     approved_count: int,
@@ -324,6 +345,7 @@ def _build_approved_row(
         december_adj=adjusted_month_amounts["december"],
         total=total,
         adj_total=adj_total,
+        period_amount_records=_period_amount_records(source_row),
     )
 
 
@@ -410,6 +432,7 @@ def _build_needs_approval_row(
         retrieval_diagnostics=(
             dict(exception_row.retrieval_diagnostics) if exception_row is not None else {}
         ),
+        period_amount_records=_period_amount_records(source_row),
     )
 
 
@@ -484,6 +507,7 @@ def _build_exception_only_needs_approval_row(
         retrieval_path=exception_row.retrieval_path,
         retrieval_candidate_count=exception_row.retrieval_candidate_count,
         retrieval_diagnostics=dict(exception_row.retrieval_diagnostics),
+        period_amount_records=_period_amount_records(source_row),
     )
 
 

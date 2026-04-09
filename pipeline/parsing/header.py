@@ -5,7 +5,6 @@ import logging
 from .constants import (
     DATE_BAND_BUFFER,
     DATE_BAND_LOOKBACK,
-    DATE_TOKEN_RE,
     DATE_WORD_RE,
     DEFAULT_COLUMN_MARGIN,
     DEPT_TOKEN_RE,
@@ -14,7 +13,11 @@ from .constants import (
     PERIOD_TOKEN_RE,
     TOTAL_TOKEN_RE,
 )
-from .date_utils import parse_header_date_token
+from .date_utils import (
+    parse_day_and_month_tokens,
+    parse_header_date_token,
+    resolve_period_date_sequence,
+)
 from .geometry import avg_y, cluster_rows, looks_like_grand_total
 from .models import Column, HeaderStructure, Word
 
@@ -23,6 +26,8 @@ def detect_header_structure(
     words: list[Word],
     y_tolerance: float,
     logger: logging.Logger,
+    *,
+    anchor_year: int | None = None,
 ) -> HeaderStructure:
     clustered_rows = cluster_rows(words, y_tolerance)
     header_row = _find_period_header_row(clustered_rows)
@@ -33,6 +38,7 @@ def detect_header_structure(
         words,
         period_columns,
         header_row_top=min(word.top for word in header_row),
+        anchor_year=anchor_year,
     )
 
     header_row_y = avg_y(header_row)
@@ -84,6 +90,7 @@ def infer_period_columns(header_row_words: list[Word]) -> list[Column]:
             period_columns.append(
                 Column(
                     name=f"Period {period_number}",
+                    period_label=f"Period {period_number}",
                     x_center=(current_word.x0 + next_word.x1) / 2,
                 )
             )
@@ -140,8 +147,15 @@ def attach_period_dates(
     words: list[Word],
     period_columns: list[Column],
     header_row_top: float,
+    *,
+    anchor_year: int | None = None,
 ) -> list[str]:
     validation_flags: list[str] = []
+    resolved_anchor_year = anchor_year if anchor_year is not None else 1900
+    if anchor_year is None:
+        validation_flags.append("period_anchor_year_missing")
+        validation_flags.append("period_anchor_year_fallback_default:1900")
+
     leftmost_numeric_edge = min(column.x_left for column in period_columns)
     date_band_words = [
         word
@@ -151,42 +165,44 @@ def attach_period_dates(
         and DATE_WORD_RE.fullmatch(word.text)
     ]
     if not date_band_words:
-        return ["period_date_band_missing"]
+        return [*validation_flags, "period_date_band_missing"]
 
+    period_boundaries: list[tuple[str, str | None, str | None]] = []
     for column in period_columns:
         tokens = [
             word.text
             for word in sorted(date_band_words, key=lambda item: (item.top, item.x0))
             if column.x_left <= word.x_center <= column.x_right
         ]
-        start_date, end_date = _parse_date_tokens(tokens)
-        column.raw_start_date = start_date
-        column.raw_end_date = end_date
+        wc_raw, we_raw = _parse_wc_we_tokens(tokens)
+        column.period_label = column.name
+        column.wc_raw = wc_raw
+        column.we_raw = we_raw
+        column.raw_start_date = wc_raw
+        column.raw_end_date = we_raw
+        period_boundaries.append((column.name, wc_raw, we_raw))
 
-        parsed_start = parse_header_date_token(start_date)
-        parsed_end = parse_header_date_token(end_date)
+    resolved_by_period = {
+        resolved.period_label: resolved
+        for resolved in resolve_period_date_sequence(
+            period_boundaries,
+            anchor_year=resolved_anchor_year,
+        )
+    }
 
-        if parsed_start is None:
-            column.start_date = start_date
-            if start_date is None:
-                validation_flags.append(f"period_start_date_missing:{column.name}")
-            else:
-                validation_flags.append(f"period_start_date_unparsed:{column.name}:{start_date}")
-            column.month_name = None
-            column.month_number = None
-        else:
-            column.start_date = parsed_start.normalized_value
-            column.month_name = parsed_start.month_name
-            column.month_number = parsed_start.month_number
+    for column in period_columns:
+        resolved = resolved_by_period.get(column.name)
+        if resolved is None:
+            continue
 
-        if parsed_end is None:
-            column.end_date = end_date
-            if end_date is None:
-                validation_flags.append(f"period_end_date_missing:{column.name}")
-            else:
-                validation_flags.append(f"period_end_date_unparsed:{column.name}:{end_date}")
-        else:
-            column.end_date = parsed_end.normalized_value
+        column.period_validation_flags = list(resolved.validation_flags)
+        column.wc_date = resolved.wc_date
+        column.we_date = resolved.we_date
+        column.start_date = resolved.wc_raw
+        column.end_date = resolved.we_raw
+        column.month_name = resolved.month_name
+        column.month_number = resolved.month_number
+        validation_flags.extend(resolved.validation_flags)
 
     return validation_flags
 
@@ -226,26 +242,61 @@ def _cluster_numeric_x(numeric_words: list[Word]) -> list[tuple[float, list[Word
     ]
 
 
-def _parse_date_tokens(tokens: list[str]) -> tuple[str | None, str | None]:
+def _parse_wc_we_tokens(tokens: list[str]) -> tuple[str | None, str | None]:
     if not tokens:
         return None, None
 
-    dates = [token for token in tokens if DATE_TOKEN_RE.fullmatch(token)]
-    if not dates:
+    ordered_dates = _collect_ordered_dates(tokens)
+    if not ordered_dates:
         return None, None
 
-    start_date: str | None = None
-    waiting_for_start = False
-    for token in tokens:
-        upper_token = token.upper()
-        if upper_token == "WC":
-            waiting_for_start = True
-            continue
-        if DATE_TOKEN_RE.fullmatch(token):
-            if start_date is None and waiting_for_start:
-                start_date = token
-            elif start_date is None:
-                start_date = token
-            waiting_for_start = False
+    wc_raw: str | None = None
+    we_raw: str | None = None
 
-    return start_date or dates[0], dates[-1]
+    for index, token in enumerate(tokens):
+        marker = token.strip().upper()
+        if marker not in {"WC", "WE"}:
+            continue
+
+        next_date = next(
+            (
+                date_token
+                for date_index, date_token in ordered_dates
+                if date_index > index
+            ),
+            None,
+        )
+        if marker == "WC" and wc_raw is None:
+            wc_raw = next_date
+        if marker == "WE" and we_raw is None:
+            we_raw = next_date
+
+    if wc_raw is None:
+        wc_raw = ordered_dates[0][1]
+    if we_raw is None and len(ordered_dates) > 1:
+        we_raw = ordered_dates[-1][1]
+
+    return wc_raw, we_raw
+
+
+def _collect_ordered_dates(tokens: list[str]) -> list[tuple[int, str]]:
+    dates: list[tuple[int, str]] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        parsed_token = parse_header_date_token(token)
+        if parsed_token is not None:
+            dates.append((index, parsed_token.normalized_value))
+            index += 1
+            continue
+
+        if index + 1 < len(tokens):
+            parsed_pair = parse_day_and_month_tokens(token, tokens[index + 1])
+            if parsed_pair is not None:
+                dates.append((index, parsed_pair.normalized_value))
+                index += 2
+                continue
+
+        index += 1
+
+    return dates

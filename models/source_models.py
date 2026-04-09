@@ -5,9 +5,15 @@ from pydantic import BaseModel, Field
 
 class PeriodColumnMetadata(BaseModel):
     name: str
+    period_label: str | None = None
     x_center: float
     x_left: float
     x_right: float
+    wc_raw: str | None = None
+    we_raw: str | None = None
+    wc_date: str | None = None
+    we_date: str | None = None
+    period_validation_flags: list[str] = Field(default_factory=list)
     raw_start_date: str | None = None
     raw_end_date: str | None = None
     start_date: str | None = None
@@ -18,6 +24,12 @@ class PeriodColumnMetadata(BaseModel):
 
 class SourcePeriodAmount(BaseModel):
     period_id: str
+    period_label: str | None = None
+    wc_raw: str | None = None
+    we_raw: str | None = None
+    wc_date: str | None = None
+    we_date: str | None = None
+    period_validation_flags: list[str] = Field(default_factory=list)
     raw_start_date: str | None = None
     raw_end_date: str | None = None
     start_date: str | None = None
@@ -35,6 +47,9 @@ class SourceDocumentValidation(BaseModel):
 
 class ParsedSourceDocument(BaseModel):
     page_number: int | None = None
+    relevant_buyer_date: str | None = None
+    period_anchor_year: int | None = None
+    period_anchor_year_source: str | None = None
     period_columns: list[PeriodColumnMetadata] = Field(default_factory=list)
     total_column: PeriodColumnMetadata | None = None
     grand_total: dict[str, int] = Field(default_factory=dict)

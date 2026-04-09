@@ -191,12 +191,21 @@ def _is_style_candidate(value: str) -> bool:
 def _to_document_model(parsed_page: ParsedPage) -> ParsedSourceDocument:
     return ParsedSourceDocument(
         page_number=parsed_page.page_number,
+        relevant_buyer_date=parsed_page.relevant_buyer_date,
+        period_anchor_year=parsed_page.period_anchor_year,
+        period_anchor_year_source=parsed_page.period_anchor_year_source,
         period_columns=[
             PeriodColumnMetadata(
                 name=column.name,
+                period_label=column.period_label or column.name,
                 x_center=column.x_center,
                 x_left=column.x_left,
                 x_right=column.x_right,
+                wc_raw=column.wc_raw,
+                we_raw=column.we_raw,
+                wc_date=column.wc_date,
+                we_date=column.we_date,
+                period_validation_flags=list(column.period_validation_flags),
                 raw_start_date=column.raw_start_date,
                 raw_end_date=column.raw_end_date,
                 start_date=column.start_date,
@@ -208,9 +217,15 @@ def _to_document_model(parsed_page: ParsedPage) -> ParsedSourceDocument:
         ],
         total_column=PeriodColumnMetadata(
             name=parsed_page.total_column.name,
+            period_label=parsed_page.total_column.period_label,
             x_center=parsed_page.total_column.x_center,
             x_left=parsed_page.total_column.x_left,
             x_right=parsed_page.total_column.x_right,
+            wc_raw=parsed_page.total_column.wc_raw,
+            we_raw=parsed_page.total_column.we_raw,
+            wc_date=parsed_page.total_column.wc_date,
+            we_date=parsed_page.total_column.we_date,
+            period_validation_flags=list(parsed_page.total_column.period_validation_flags),
             raw_start_date=parsed_page.total_column.raw_start_date,
             raw_end_date=parsed_page.total_column.raw_end_date,
             start_date=parsed_page.total_column.start_date,
@@ -250,6 +265,14 @@ def _build_period_amount_records(
         records.append(
             {
                 "period_id": period_name,
+                "period_label": metadata.period_label if metadata is not None else period_name,
+                "wc_raw": metadata.wc_raw if metadata is not None else None,
+                "we_raw": metadata.we_raw if metadata is not None else None,
+                "wc_date": metadata.wc_date if metadata is not None else None,
+                "we_date": metadata.we_date if metadata is not None else None,
+                "period_validation_flags": (
+                    list(metadata.period_validation_flags) if metadata is not None else []
+                ),
                 "raw_start_date": metadata.raw_start_date if metadata is not None else None,
                 "raw_end_date": metadata.raw_end_date if metadata is not None else None,
                 "start_date": metadata.start_date if metadata is not None else None,

@@ -54,6 +54,16 @@ class CandidateResponse(BaseModel):
     conflicting_attributes: list[str] = Field(default_factory=list)
 
 
+class PeriodAmountRecordResponse(BaseModel):
+    period_id: str
+    period_label: str | None = None
+    wc_raw: str | None = None
+    we_raw: str | None = None
+    wc_date: str | None = None
+    we_date: str | None = None
+    amount: int
+
+
 class ApprovedRowResponse(BaseModel):
     row_id: str
     status: str
@@ -102,6 +112,7 @@ class ApprovedRowResponse(BaseModel):
     december_adj: float | None = None
     total: float | None = None
     adj_total: float | None = None
+    period_amount_records: list[PeriodAmountRecordResponse] = Field(default_factory=list)
 
 
 class NeedsApprovalRowResponse(BaseModel):
@@ -160,6 +171,7 @@ class NeedsApprovalRowResponse(BaseModel):
     retrieval_path: str | None = None
     retrieval_candidate_count: int | None = None
     retrieval_diagnostics: dict[str, Any] = Field(default_factory=dict)
+    period_amount_records: list[PeriodAmountRecordResponse] = Field(default_factory=list)
 
 
 class ProcessResponse(BaseModel):
@@ -209,11 +221,15 @@ class N8NMatchedRow(BaseModel):
     proxy_code: str | None = None
     proxy_description: str | None = None
     confidence: float
+    pair_pack: int | None = None
+    period_amount_records: list[PeriodAmountRecordResponse] = Field(default_factory=list)
 
 
 class N8NUnmatchedRow(BaseModel):
     source_row: str
     reason: str
+    pair_pack: int | None = None
+    period_amount_records: list[PeriodAmountRecordResponse] = Field(default_factory=list)
 
 
 class N8NProcessResponse(BaseModel):
