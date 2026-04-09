@@ -250,9 +250,38 @@ def _parse_pdf_page(file_path: Path) -> ParsedPage:
 def _build_period_amount_records(
     period_amounts: dict[str, int],
     source_document: ParsedSourceDocument | None,
+    ordered_period_amounts: list[int | None] | None = None,
 ) -> list[dict[str, Any]]:
-    if not period_amounts:
+    if not period_amounts and not ordered_period_amounts:
         return []
+
+    if source_document is not None and ordered_period_amounts is not None:
+        records: list[dict[str, Any]] = []
+        for index, metadata in enumerate(source_document.period_columns):
+            if index >= len(ordered_period_amounts):
+                break
+            amount = ordered_period_amounts[index]
+            if amount is None:
+                continue
+            records.append(
+                {
+                    "period_id": metadata.name,
+                    "period_label": metadata.period_label or metadata.name,
+                    "wc_raw": metadata.wc_raw,
+                    "we_raw": metadata.we_raw,
+                    "wc_date": metadata.wc_date,
+                    "we_date": metadata.we_date,
+                    "period_validation_flags": list(metadata.period_validation_flags),
+                    "raw_start_date": metadata.raw_start_date,
+                    "raw_end_date": metadata.raw_end_date,
+                    "start_date": metadata.start_date,
+                    "end_date": metadata.end_date,
+                    "month_name": metadata.month_name,
+                    "month_number": metadata.month_number,
+                    "amount": int(amount),
+                }
+            )
+        return records
 
     records: list[dict[str, Any]] = []
     period_metadata_by_name = {
@@ -388,6 +417,7 @@ def load_pdf(file_path: str | Path) -> pd.DataFrame:
             "period_amount_records": _build_period_amount_records(
                 dict(row.amounts),
                 source_document,
+                ordered_period_amounts=list(row.ordered_period_amounts),
             ),
             "row_total": row.row_total,
             "source_y": row.source_y,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+from datetime import date
 
 from models.match_models import MatchCandidate, MatchResult
 from models.proxy_models import ProxyItem
@@ -106,6 +107,28 @@ def _to_float_or_none(value: object) -> float | None:
         return None
 
 
+def _period_record_month_key(amount_record: object) -> str | None:
+    wc_date_value = str(getattr(amount_record, "wc_date", "") or "").strip()
+    if wc_date_value:
+        try:
+            return date.fromisoformat(wc_date_value).strftime("%B").lower()
+        except ValueError:
+            pass
+
+    we_date_value = str(getattr(amount_record, "we_date", "") or "").strip()
+    if we_date_value:
+        try:
+            return date.fromisoformat(we_date_value).strftime("%B").lower()
+        except ValueError:
+            pass
+
+    month_name = str(getattr(amount_record, "month_name", "") or "").strip().lower()
+    if month_name in _CALENDAR_MONTHS:
+        return month_name
+
+    return None
+
+
 def _month_amounts(source_row: ParsedSourceRow | None) -> dict[str, float | None]:
     month_amounts: dict[str, float | None] = {
         month_name: None for month_name in _CALENDAR_MONTHS
@@ -113,18 +136,13 @@ def _month_amounts(source_row: ParsedSourceRow | None) -> dict[str, float | None
     if source_row is None:
         return month_amounts
 
-    resolved_from_monthly_values: set[str] = set()
-    for api_month, source_month in _SOURCE_MONTH_BY_API_MONTH.items():
-        resolved_value = _to_float_or_none(source_row.monthly_values.get(source_month))
-        month_amounts[api_month] = resolved_value
-        if resolved_value is not None:
-            resolved_from_monthly_values.add(api_month)
-
+    resolved_from_period_records = False
     for amount_record in source_row.period_amount_records:
-        month_name = str(amount_record.month_name or "").strip().lower()
-        if month_name not in month_amounts or month_name in resolved_from_monthly_values:
+        month_name = _period_record_month_key(amount_record)
+        if month_name not in month_amounts:
             continue
 
+        resolved_from_period_records = True
         amount = float(amount_record.amount)
         current_value = month_amounts[month_name]
         if current_value is None:
@@ -132,6 +150,13 @@ def _month_amounts(source_row: ParsedSourceRow | None) -> dict[str, float | None
             continue
 
         month_amounts[month_name] = current_value + amount
+
+    # Legacy fallback for callers that still only populate month columns.
+    if resolved_from_period_records:
+        return month_amounts
+
+    for api_month, source_month in _SOURCE_MONTH_BY_API_MONTH.items():
+        month_amounts[api_month] = _to_float_or_none(source_row.monthly_values.get(source_month))
 
     return month_amounts
 
@@ -146,12 +171,37 @@ def _adjusted_month_amounts(
     if source_row is None:
         return adjusted_amounts
 
+    pair_pack = source_row.pair_pack if source_row.pair_pack > 0 else 1
+    resolved_from_period_records = False
+    for amount_record in source_row.period_amount_records:
+        month_name = _period_record_month_key(amount_record)
+        if month_name not in adjusted_amounts:
+            continue
+
+        resolved_from_period_records = True
+        adj_amount = _to_float_or_none(getattr(amount_record, "adj_amount", None))
+        if adj_amount is None:
+            adj_amount = float(amount_record.amount) * float(pair_pack) / 12.0
+
+        current_value = adjusted_amounts[month_name]
+        if current_value is None:
+            adjusted_amounts[month_name] = adj_amount
+            continue
+        adjusted_amounts[month_name] = current_value + adj_amount
+
+    if resolved_from_period_records:
+        for month_name, month_value in month_amounts.items():
+            if adjusted_amounts[month_name] is not None or month_value is None:
+                continue
+            adjusted_amounts[month_name] = month_value * float(pair_pack) / 12.0
+        return adjusted_amounts
+
+    # Legacy fallback for callers that still only populate adjusted month columns.
     for api_month, source_adj_month in _SOURCE_ADJ_MONTH_BY_API_MONTH.items():
         adjusted_amounts[api_month] = _to_float_or_none(
             source_row.monthly_adjusted_values.get(source_adj_month)
         )
 
-    pair_pack = source_row.pair_pack if source_row.pair_pack > 0 else 1
     for month_name, month_value in month_amounts.items():
         if adjusted_amounts[month_name] is not None or month_value is None:
             continue
@@ -232,8 +282,13 @@ def _period_amount_records(source_row: ParsedSourceRow | None) -> list[PeriodAmo
     if source_row is None:
         return []
 
+    row_pair_pack = source_row.pair_pack if source_row.pair_pack > 0 else 1
     records: list[PeriodAmountRecordResponse] = []
     for amount_record in source_row.period_amount_records:
+        record_pair_pack = amount_record.pair_pack if amount_record.pair_pack is not None else row_pair_pack
+        record_adj_amount = _to_float_or_none(amount_record.adj_amount)
+        if record_adj_amount is None:
+            record_adj_amount = float(amount_record.amount) * float(record_pair_pack) / 12.0
         records.append(
             PeriodAmountRecordResponse(
                 period_id=amount_record.period_id,
@@ -242,6 +297,8 @@ def _period_amount_records(source_row: ParsedSourceRow | None) -> list[PeriodAmo
                 we_raw=amount_record.we_raw,
                 wc_date=amount_record.wc_date,
                 we_date=amount_record.we_date,
+                pair_pack=record_pair_pack,
+                adj_amount=record_adj_amount,
                 amount=int(amount_record.amount),
             )
         )

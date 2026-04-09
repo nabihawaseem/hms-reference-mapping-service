@@ -61,6 +61,8 @@ class PeriodAmountRecordResponse(BaseModel):
     we_raw: str | None = None
     wc_date: str | None = None
     we_date: str | None = None
+    pair_pack: int | None = None
+    adj_amount: float | None = None
     amount: int
 
 
@@ -222,6 +224,8 @@ class N8NMatchedRow(BaseModel):
     proxy_description: str | None = None
     confidence: float
     pair_pack: int | None = None
+    total_amount: float | None = None
+    total_adj_amount: float | None = None
     period_amount_records: list[PeriodAmountRecordResponse] = Field(default_factory=list)
 
 
@@ -229,6 +233,8 @@ class N8NUnmatchedRow(BaseModel):
     source_row: str
     reason: str
     pair_pack: int | None = None
+    total_amount: float | None = None
+    total_adj_amount: float | None = None
     period_amount_records: list[PeriodAmountRecordResponse] = Field(default_factory=list)
 
 

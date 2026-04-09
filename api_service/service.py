@@ -421,6 +421,8 @@ def _map_n8n_response(*, file_name: str, response: ProcessResponse) -> N8NProces
             proxy_description=approved_row.selected_proxy_description,
             confidence=approved_row.confidence,
             pair_pack=approved_row.pair_pack,
+            total_amount=approved_row.total,
+            total_adj_amount=approved_row.adj_total,
             period_amount_records=list(approved_row.period_amount_records),
         )
         for approved_row in response.approved_rows
@@ -434,6 +436,8 @@ def _map_n8n_response(*, file_name: str, response: ProcessResponse) -> N8NProces
             ),
             reason=_resolve_unmatched_reason(needs_row),
             pair_pack=needs_row.pair_pack,
+            total_amount=needs_row.total,
+            total_adj_amount=needs_row.adj_total,
             period_amount_records=list(needs_row.period_amount_records),
         )
         for needs_row in response.needs_approval_rows

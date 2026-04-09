@@ -62,7 +62,10 @@ def parse_row(
     if not description_tokens:
         description_tokens = _fallback_description_tokens(descriptor_words)
 
-    amounts: dict[str, int] = {}
+    ordered_period_amounts: list[int | None] = [None] * len(period_columns)
+    period_index_by_name = {
+        column.name: index for index, column in enumerate(period_columns)
+    }
     row_total: int | None = None
     validation_flags: list[str] = []
 
@@ -75,12 +78,22 @@ def parse_row(
             row_total = value
             continue
 
-        if target_column.name in amounts:
-            validation_flags.append(f"duplicate_amount:{target_column.name}")
-            amounts[target_column.name] += value
+        period_index = period_index_by_name.get(target_column.name)
+        if period_index is None:
             continue
 
-        amounts[target_column.name] = value
+        existing_amount = ordered_period_amounts[period_index]
+        if existing_amount is not None:
+            validation_flags.append(f"duplicate_amount:{target_column.name}")
+            value += existing_amount
+
+        ordered_period_amounts[period_index] = value
+
+    amounts = {
+        period_columns[index].name: amount
+        for index, amount in enumerate(ordered_period_amounts)
+        if amount is not None
+    }
 
     return ParsedRow(
         dept_id=dept_id,
@@ -90,6 +103,7 @@ def parse_row(
         source_y=avg_y(row_words),
         source_top=min(word.top for word in row_words),
         source_bottom=max(word.bottom for word in row_words),
+        ordered_period_amounts=ordered_period_amounts,
         validation_flags=validation_flags,
     )
 

@@ -49,6 +49,7 @@ class ParsedRow:
     source_y: float
     source_top: float
     source_bottom: float
+    ordered_period_amounts: list[int | None] = field(default_factory=list)
     validation_flags: list[str] = field(default_factory=list)
 
 

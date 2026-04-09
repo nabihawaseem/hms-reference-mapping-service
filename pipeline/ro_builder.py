@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from datetime import date
 from pathlib import Path
 from typing import BinaryIO
 
@@ -133,6 +134,89 @@ def _build_roentry_id(row_id: str) -> str:
     return f"RO_{row_id}"
 
 
+def _month_name_from_period_record(record: object) -> str | None:
+    wc_date_value = str(getattr(record, "wc_date", "") or "").strip()
+    if wc_date_value:
+        try:
+            return date.fromisoformat(wc_date_value).strftime("%B")
+        except ValueError:
+            pass
+
+    we_date_value = str(getattr(record, "we_date", "") or "").strip()
+    if we_date_value:
+        try:
+            return date.fromisoformat(we_date_value).strftime("%B")
+        except ValueError:
+            pass
+
+    month_name = str(getattr(record, "month_name", "") or "").strip()
+    if month_name in _MONTH_COLUMNS:
+        return month_name
+
+    return None
+
+
+def _legacy_month_values(source_row: ParsedSourceRow) -> dict[str, float | None]:
+    return {
+        month_name: source_row.monthly_values.get(month_name)
+        for month_name in _MONTH_COLUMNS
+    }
+
+
+def _legacy_adjusted_month_values(source_row: ParsedSourceRow) -> dict[str, float | None]:
+    return {
+        month_name: source_row.monthly_adjusted_values.get(f"{month_name}_adj")
+        for month_name in _MONTH_COLUMNS
+    }
+
+
+def _month_values_from_period_records(source_row: ParsedSourceRow) -> dict[str, float | None]:
+    month_values: dict[str, float | None] = {month_name: None for month_name in _MONTH_COLUMNS}
+
+    for record in source_row.period_amount_records:
+        month_name = _month_name_from_period_record(record)
+        if month_name is None:
+            continue
+
+        amount = float(record.amount)
+        current_value = month_values[month_name]
+        if current_value is None:
+            month_values[month_name] = amount
+            continue
+        month_values[month_name] = current_value + amount
+
+    return month_values
+
+
+def _adjusted_month_values_from_period_records(
+    source_row: ParsedSourceRow,
+    month_values: dict[str, float | None],
+) -> dict[str, float | None]:
+    adjusted_values: dict[str, float | None] = {month_name: None for month_name in _MONTH_COLUMNS}
+    pair_pack = source_row.pair_pack if source_row.pair_pack > 0 else 1
+
+    for record in source_row.period_amount_records:
+        month_name = _month_name_from_period_record(record)
+        if month_name is None:
+            continue
+
+        adj_amount = record.adj_amount
+        if adj_amount is None:
+            adj_amount = float(record.amount) * float(pair_pack) / 12.0
+
+        current_value = adjusted_values[month_name]
+        if current_value is None:
+            adjusted_values[month_name] = float(adj_amount)
+            continue
+        adjusted_values[month_name] = current_value + float(adj_amount)
+
+    for month_name in _MONTH_COLUMNS:
+        if adjusted_values[month_name] is None and month_values[month_name] is not None:
+            adjusted_values[month_name] = float(month_values[month_name]) * float(pair_pack) / 12.0
+
+    return adjusted_values
+
+
 def _coerce_reviewed_match(match_result: MatchResult | ReviewedMatch) -> ReviewedMatch:
     if isinstance(match_result, ReviewedMatch):
         return match_result
@@ -220,6 +304,16 @@ def build_ro_payload(
         if source_row is None or proxy_item is None:
             continue
 
+        if source_row.period_amount_records:
+            month_values = _month_values_from_period_records(source_row)
+            adjusted_month_values = _adjusted_month_values_from_period_records(
+                source_row,
+                month_values,
+            )
+        else:
+            month_values = _legacy_month_values(source_row)
+            adjusted_month_values = _legacy_adjusted_month_values(source_row)
+
         roentry_id = _build_roentry_id(match_result.row_id)
 
         mst_rows.append(
@@ -251,12 +345,12 @@ def build_ro_payload(
                 "PACK_SIZE": source_row.pack_size,
                 "PAIR_PACK": source_row.pair_pack,
                 **{
-                    month_name: source_row.monthly_values.get(month_name)
+                    month_name: month_values.get(month_name)
                     for month_name in _MONTH_COLUMNS
                 },
                 **{
-                    month_name: source_row.monthly_adjusted_values.get(month_name)
-                    for month_name in _MONTH_ADJ_COLUMNS
+                    f"{month_name}_adj": adjusted_month_values.get(month_name)
+                    for month_name in _MONTH_COLUMNS
                 },
                 "COLOR": source_row.color,
                 "SEGMENT": source_row.segment,
