@@ -17,6 +17,8 @@ from utils.decorators import log_step, time_execution
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+_SOFT_PROXY_ONLY_AUDIENCE_CONFLICT_PREFIX = "family_conflict:proxy_only_audience:"
+_DEFAULT_CLEAR_WINNER_MIN_GAP = 0.08
 
 
 class PipelineError(BaseModel):
@@ -69,6 +71,80 @@ def _has_conflicting_attributes(match_result: MatchResult) -> bool:
             return bool(selected_candidate.conflicting_attributes)
 
     return any(candidate.conflicting_attributes for candidate in match_result.top_candidates)
+
+
+def _selected_candidate(match_result: MatchResult) -> MatchCandidate | None:
+    if match_result.selected_proxy is None:
+        return None
+
+    return next(
+        (
+            candidate
+            for candidate in match_result.top_candidates
+            if candidate.proxy_id == match_result.selected_proxy
+        ),
+        None,
+    )
+
+
+def _is_soft_proxy_only_audience_conflict(conflicts: list[str]) -> bool:
+    if not conflicts:
+        return False
+    return all(
+        str(conflict).startswith(_SOFT_PROXY_ONLY_AUDIENCE_CONFLICT_PREFIX)
+        for conflict in conflicts
+    )
+
+
+def _is_clear_winner(match_result: MatchResult, selected_candidate: MatchCandidate) -> bool:
+    if not match_result.top_candidates:
+        return False
+    if match_result.top_candidates[0].proxy_id != selected_candidate.proxy_id:
+        return False
+    if match_result.debug_fields.get("top_score_tied") is True:
+        return False
+
+    if (
+        match_result.debug_fields.get("auto_selected_by_high_score_rule")
+        or match_result.debug_fields.get("auto_selected_by_gap_rule")
+        or match_result.debug_fields.get("auto_selected_by_single_candidate_rule")
+    ):
+        return True
+
+    if len(match_result.top_candidates) == 1:
+        return True
+
+    min_gap_raw = match_result.debug_fields.get(
+        "gap_autoselect_min_gap",
+        _DEFAULT_CLEAR_WINNER_MIN_GAP,
+    )
+    try:
+        min_gap = float(min_gap_raw)
+    except (TypeError, ValueError):
+        min_gap = _DEFAULT_CLEAR_WINNER_MIN_GAP
+
+    if match_result.score_gap is None:
+        return False
+    return match_result.score_gap >= min_gap
+
+
+def _should_treat_conflicts_as_soft(
+    match_result: MatchResult,
+    source_row: ParsedSourceRow | None,
+) -> bool:
+    if match_result.status != "matched":
+        return False
+    if source_row is None:
+        return False
+    if source_row.segment:
+        return False
+
+    selected_candidate = _selected_candidate(match_result)
+    if selected_candidate is None:
+        return False
+    if not _is_soft_proxy_only_audience_conflict(selected_candidate.conflicting_attributes):
+        return False
+    return _is_clear_winner(match_result, selected_candidate)
 
 
 def _compact_retrieval_diagnostics(
@@ -152,11 +228,13 @@ def handle_exception_rows(
     exception_rows: list[ExceptionRow] = []
 
     for match_result in match_results:
+        source_row = source_lookup.get(match_result.row_id)
         has_conflicts = _has_conflicting_attributes(match_result)
+        if has_conflicts and _should_treat_conflicts_as_soft(match_result, source_row):
+            has_conflicts = False
         if match_result.status == "matched" and not has_conflicts:
             continue
 
-        source_row = source_lookup.get(match_result.row_id)
         retrieval_result: CandidateRetrievalResult | None = None
         if source_row is not None and candidate_index is not None:
             retrieval_result = retrieve_candidates_for_source(source_row, candidate_index)
