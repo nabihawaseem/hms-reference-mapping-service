@@ -1,0 +1,243 @@
+﻿# Proxy Mapping Internal Details
+
+## Scope
+This document describes the exact tables, columns, joins, and key relationships used by the current proxy mapping implementation.
+
+Code sources traced:
+- `pipeline/proxy_loader.py`
+- `pipeline/matcher.py`
+- `pipeline/candidate_retriever.py`
+- `pipeline/mapping_cache.py`
+- `pipeline/parser.py`
+- `pipeline/ingest.py`
+- `pipeline/ro_builder.py`
+
+## Data Sources Used
+- Oracle master table: `SMPL.FR_PXITEM_MST`
+- Oracle detail table: `SMPL.FR_PXITEM_DTL`
+- Oracle plan view: `SMPL.VW_PLAN_DTL`
+- Mapping cache file: `data/mapped_data.json`
+- Source input: parsed PDF style rows (page index `1`, i.e. second page)
+
+## Oracle SQL Used
+
+### 1) Plan enrichment query (fixed SQL)
+Executed in `get_proxy_plan_attributes(pxitem_code)`.
+
+```sql
+SELECT DISTINCT
+    p.GEN_ID,
+    p.NDL_ID,
+    p.PRODCATG_ID
+FROM SMPL.FR_PXITEM_MST m
+JOIN SMPL.FR_PXITEM_DTL d
+    ON d.TRANMSTPK_FK = m.TRANMST_PK
+JOIN SMPL.VW_PLAN_DTL p
+    ON p.TRANDTL_PK = d.TRANDTLPK_FK
+WHERE m.PXITEM_CODE = :pxitem_code
+```
+
+Columns extracted:
+- `p.GEN_ID`
+- `p.NDL_ID`
+- `p.PRODCATG_ID`
+
+Usage:
+- `GEN_ID` values become `match_result.gen_ids`; if exactly one unique value, it is also set as `match_result.gen_id`.
+- `NDL_ID` values become `match_result.ndl_ids`; if exactly one unique value, it is also set as `match_result.ndl_id`.
+- `PRODCATG_ID` values become `match_result.prodcatg_ids`; if exactly one unique value, it is also set as `match_result.prodcatg_id`.
+Enrichment status values:
+- `accepted` when exactly one `GEN_ID` is found.
+- `ambiguous_gen_id` when multiple `GEN_ID`s are found.
+- `not_found` when no rows are found.
+
+### 2) Dynamic schema introspection query
+Executed per table in `_describe_table`.
+
+```sql
+SELECT * FROM <table_name> WHERE 1 = 0
+```
+
+Purpose:
+- Read column metadata only.
+- Detect actual available column names before fetching data.
+
+### 3) Dynamic row fetch query
+Executed in `_fetch_rows`.
+
+```sql
+SELECT <comma-separated-selected-columns> FROM <table_name>
+```
+
+Purpose:
+- Load selected columns from master and optionally detail tables.
+- No `WHERE` clause is applied in this loader path.
+
+## Dynamic Column Resolution in `load_proxy_items()`
+
+### Master table (`SMPL.FR_PXITEM_MST`) candidate columns
+Proxy ID candidates (first match used):
+- `TRANMST_PK`
+- `PXITEM_ID`
+- `FR_PXITEM_ID`
+- `PROXY_ID`
+- `ITEM_ID`
+- `ID`
+
+Proxy code candidates (first match used):
+- `PXITEM_CD`
+- `PXITEM_CODE`
+- `PROXY_CODE`
+- `ITEM_CD`
+- `ITEM_CODE`
+- `CODE`
+
+Description candidates (first match used):
+- `PXITEM_DESC`
+- `DESCRIPTION`
+- `ITEM_DESC`
+- `PROXY_DESC`
+- `DESCR`
+- `DESC_TXT`
+
+Optional enrichment columns (first match used):
+- `PROG_ID` or `PROGRAM_ID` -> `ProxyItem.prog_id`
+- `NDL_ID` -> `ProxyItem.ndl_id`
+- `PRODCATG_ID` or `PROD_CATG_ID` or `PRODUCT_CATEGORY_ID` -> `ProxyItem.prodcatg_id`
+
+### Detail table (`SMPL.FR_PXITEM_DTL`) candidate columns
+Description candidates (first match used):
+- `PXITEM_DESC`
+- `DESCRIPTION`
+- `ITEM_DESC`
+- `PROXY_DESC`
+- `DESCR`
+- `DESC_TXT`
+
+### Master/detail join-key candidate pairs
+First pair present in both schemas is used:
+- `(TRANMST_PK, TRANMST_PK)`
+- `(TRANMST_PK, TRANMST_FK)`
+- `(TRANMST_PK, MST_TRANMST_PK)`
+- `(PXITEM_ID, PXITEM_ID)`
+- `(FR_PXITEM_ID, FR_PXITEM_ID)`
+- `(PROXY_ID, PROXY_ID)`
+- `(ITEM_ID, ITEM_ID)`
+
+## How Proxy Rows Are Built (exact extraction mapping)
+For each master row:
+- `proxy_id` comes from the resolved master proxy-ID column.
+- `proxy_code` comes from resolved master proxy-code column; fallback is `str(proxy_id)`.
+Description source priority:
+- First non-empty value from matched detail rows (resolved detail description column).
+- Else first non-empty master description value.
+The selected description is parsed by `parse_description()` and produces:
+- `description` (normalized description)
+- `canonical_description`
+- `pack_size`
+- `color`
+- `segment`
+- `length_category`
+- `features`
+- `normalized_description`
+- `tokens`
+- `identity_tokens`
+- `variation_tokens`
+- `noise_tokens`
+- `family_signature`
+- `retrieval_keys`
+- `prog_id`, `ndl_id`, `prodcatg_id` are taken from resolved master columns and attached to `ProxyItem`.
+
+## Source Row Data Used for Mapping
+From ingest + parse pipeline, each source row provides:
+- `row_id`
+- `dept_id`
+- `raw_description`
+- `canonical_description`
+- `pack_size`
+- `color`
+- `segment`
+- `length_category`
+- `features`
+- `identity_tokens`
+- `retrieval_keys`
+- plus period/month values used later in payload output
+
+## Matching Relations and Keys (internal joins)
+
+### A) Cache relation (`data/mapped_data.json`)
+Top-level keys required:
+- `customer_id`
+- `customer_name`
+- `generated_from`
+- `mappings`
+
+Per mapping entry keys required:
+- `pdf_description`
+- `hms_description`
+- `proxy_code`
+
+Relation key used:
+- `normalize_cache_description(source_row.raw_description)` == normalized `pdf_description`
+
+Then:
+- `proxy_code` from cache is resolved to a `ProxyItem` by matching normalized `ProxyItem.proxy_code`.
+
+### B) Exact-match relation
+Key:
+- `source_row.canonical_description == proxy_item.canonical_description`
+
+### C) Cluster/direct relation
+Fields used as narrowing keys:
+- `pack_size`
+- `segment`
+- `length_category`
+
+### D) Candidate retrieval index relations
+Indexes built over proxies keyed by:
+- `family_signature`
+- `pack_size`
+- `segment`
+- `length_category`
+- `identity_tokens`
+- `retrieval_keys`
+
+Retrieval order:
+- Level 1 exact `family_signature`
+- Level 2 structured intersections/single-field lookups (`pack_size`, `segment`, `length_category`)
+- Level 3 token lookups (`retrieval_keys`, then `identity_tokens`)
+
+### E) Match-result to proxy relation
+Key:
+- `MatchResult.selected_proxy` -> `ProxyItem.proxy_id`
+
+This key is used for:
+- plan enrichment (`pxitem_code` lookup via selected proxy)
+- RO payload selected proxy fields
+- candidate display fields (`CANDIDATE_PROXY_ID` -> proxy code/description)
+
+## DB Join/Relationship Summary
+
+### Fixed SQL join chain (enrichment)
+- `SMPL.FR_PXITEM_MST.TRANMST_PK` -> `SMPL.FR_PXITEM_DTL.TRANMSTPK_FK`
+- `SMPL.FR_PXITEM_DTL.TRANDTLPK_FK` -> `SMPL.VW_PLAN_DTL.TRANDTL_PK`
+- Filter key: `SMPL.FR_PXITEM_MST.PXITEM_CODE = :pxitem_code`
+
+### Dynamic in-memory master/detail relation (proxy load)
+- `<resolved master_join_key>` -> `<resolved detail_join_key>`
+- Candidate pair selection listed above.
+
+## Where Extracted Data Ends Up
+- `MatchResult` holds mapping outcome and enrichment IDs (`gen_id`, `ndl_id`, `prodcatg_id`, and full ID lists).
+RO payload sheets include selected proxy and source fields:
+- `HOMS_ROENTRY_MST` includes selected proxy ID/code and enrichment values.
+- `HOMS_ROENTRY_DTL` includes source parsed attributes and selected proxy parsed attributes.
+- `HOMS_ROENTRY_SUB` includes ranked candidates and selected flag.
+
+## Important Implementation Notes
+- Oracle access for mapping is concentrated in `pipeline/proxy_loader.py`.
+- `load_proxy_items()` fetches full selected columns from tables without row filters.
+- If detail table describe/fetch fails, loader continues with master-only data.
+- If `proxy_code` duplicates exist when resolving by code, code raises a deterministic error.
+- `get_proxy_plan_attributes()` caches results by normalized proxy code during matching.
+- `get_proxy_plan_attributes()` uses fixed column `m.PXITEM_CODE` in SQL, even though master loader accepts multiple proxy-code candidate names.
