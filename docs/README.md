@@ -1,0 +1,34 @@
+# Proxy Mapping Pipeline Docs
+
+This folder contains code-level documentation for both the FastAPI layer and the internal matching pipeline.
+
+## Document map
+
+- [API Reference](./API.md): endpoints, auth, request/response contracts, and error codes.
+- [Service Architecture](./SERVICE.md): internal modules, execution flow, and matching behavior.
+- [Configuration](./CONFIGURATION.md): environment variables, JSON config files, and runtime data assets.
+
+## System overview
+
+The service has two entrypoints:
+
+1. API runtime via `api_service.main:app`.
+2. Direct pipeline execution via `run_pipeline.py`.
+
+High-level flow:
+
+1. Ingest one PDF (or all PDFs in a folder).
+2. Parse source rows and normalize product attributes.
+3. Load proxy catalog from Oracle.
+4. Match source rows to proxies (cache + scoring + retrieval fallbacks).
+5. Classify non-confident or conflicting rows as exceptions.
+6. Build RO payload structures and map output to API responses.
+
+## Core code paths
+
+- API composition: `api_service/main.py`, `api_service/routes/v1.py`, `api_service/service.py`, `api_service/mapper.py`
+- Pipeline orchestration: `run_pipeline.py`
+- Pipeline stages: `pipeline/ingest.py`, `pipeline/parser.py`, `pipeline/proxy_loader.py`, `pipeline/matcher.py`, `pipeline/exception_handler.py`, `pipeline/ro_builder.py`
+- Shared data models: `models/*.py`
+- Oracle connectivity: `db/oracle_connection.py`
+- Utilities: `utils/logger.py`, `utils/decorators.py`

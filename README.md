@@ -22,6 +22,14 @@ This repository is trimmed for server deployment of the FastAPI processing servi
 - Tests for API and pipeline behavior:
   - `tests/`
 
+## Documentation
+
+Detailed docs are in [`docs/`](./docs/README.md):
+
+- [`docs/API.md`](./docs/API.md): endpoint contracts, auth, payloads, and error codes.
+- [`docs/SERVICE.md`](./docs/SERVICE.md): internal module architecture and pipeline behavior.
+- [`docs/CONFIGURATION.md`](./docs/CONFIGURATION.md): environment variables, runtime config files, and cache schema.
+
 ## What was intentionally excluded from deployment scope
 
 Non-runtime and development-only assets were moved under `archive/`:
