@@ -7,6 +7,7 @@ This folder contains code-level documentation for both the FastAPI layer and the
 - [API Reference](./API.md): endpoints, auth, request/response contracts, and error codes.
 - [Service Architecture](./SERVICE.md): internal modules, execution flow, and matching behavior.
 - [Configuration](./CONFIGURATION.md): environment variables, JSON config files, and runtime data assets.
+- [CSV Enrichment](./ENRICHMENT.md): standalone CSV->CSV enrichment flow, DB query path, allocation logic, diagnostics, and API/Streamlit entrypoints.
 
 ## System overview
 
@@ -14,6 +15,12 @@ The service has two entrypoints:
 
 1. API runtime via `api_service.main:app`.
 2. Direct pipeline execution via `run_pipeline.py`.
+
+CSV enrichment has separate entrypoints:
+
+1. API endpoint `POST /enrich-csv`.
+2. CLI module `python -m proxy_enrichment.enrichment`.
+3. Streamlit app `streamlit run proxy_enrichment/streamlit_enrichment_app.py`.
 
 High-level flow:
 

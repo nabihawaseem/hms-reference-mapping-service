@@ -5,6 +5,7 @@ import logging
 from fastapi import FastAPI
 
 from api_service.config import get_settings, load_environment
+from api_service.routes.enrichment import router as enrichment_router
 from api_service.routes.v1 import router as v1_router
 
 load_environment()
@@ -33,3 +34,4 @@ app = FastAPI(
     description="Thin FastAPI wrapper around existing proxy mapping pipeline entrypoints.",
 )
 app.include_router(v1_router)
+app.include_router(enrichment_router)

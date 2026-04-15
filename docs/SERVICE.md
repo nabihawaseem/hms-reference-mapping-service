@@ -32,6 +32,11 @@ The pipeline catches exceptions and returns partial state instead of raising.
 | `pipeline/exception_handler.py` | Collect manual-review rows and produce diagnostics |
 | `pipeline/ro_builder.py` | Build RO payload dataframe sheets and compatibility payload models |
 | `pipeline/mapping_cache.py` | Strict load/validate of `data/mapped_data.json` |
+| `proxy_enrichment/enrichment.py` | Standalone CSV enrichment orchestrator (proxy -> IL allocation -> PS mapping) |
+| `proxy_enrichment/db.py` | Oracle SQL queries and batched data fetch helpers for enrichment |
+| `proxy_enrichment/allocation.py` | Color filtering, size fallback, allocation, and PS resolution helpers |
+| `proxy_enrichment/common.py` | Shared normalization, typing, numeric helpers, and constants for enrichment |
+| `api_service/routes/enrichment.py` | API endpoint `POST /enrich-csv` for CSV upload enrichment |
 
 ## Ingestion and PDF parsing
 
@@ -173,3 +178,44 @@ Approval in API output is stricter than `status="matched"`:
 - Step start/end and execution time decorators in `utils/decorators.py`
 - API logs include start/end/failure and duration per request
 - Matching includes cache diagnostics and sample keys
+
+## CSV Enrichment subsystem
+
+`proxy_enrichment/enrichment.py::enrich_dataframe` runs a CSV->CSV enrichment path separate from the PDF matcher.
+
+High-level stage order:
+
+1. Validate required input columns (`proxy_code`, `qty`, `loading_date` aliases supported).
+2. Batch fetch proxy IDs (`PXITEM_CODE -> TRANMST_PK`).
+3. Batch fetch plan rows (including `SMPL_REF_NO`, `ART_ID`, `SIZE_ID`, `CLR_ID`, `CLR_DESC`, `NDL_ID`).
+4. Batch fetch size master (`SIZE_ID -> SIZE_DESC`) and attach to plan rows.
+5. Batch fetch PS candidate rows for relevant proxy IDs.
+   - PS linkage key is `PXITEM_FK + NDL_ID` (not `ART_ID/SIZE_ID/CLR_ID`).
+6. For each input row:
+   - derive color hint from text fields
+   - color-filter IL candidates via DB `CLR_DESC` (non-destructive fallback when no color match)
+   - allocate qty by history hook (stub) or max-size fallback
+   - run PS mapping after IL allocation
+   - emit rows with status:
+     - `IL_AND_PS_MAPPED`
+     - `IL_MAPPED_PS_MISSING`
+     - `NO_IL`
+
+Diagnostics persisted to dataframe attributes include:
+
+- `skip_reason_counts`
+- `pipeline_stage_debug`
+- `pipeline_drop_counts`
+- `allocation_debug_samples`
+- `size_fallback_mode_counts`
+- `ps_match_mode`
+- `il_rows_with_ps`
+- `il_rows_without_ps`
+- `ps_rows_returned_total`
+
+IL reference matching path for enrichment is relational:
+
+1. `FR_PXITEM_MST.PXITEM_CODE = proxy_code` to resolve `TRANMST_PK`.
+2. `FR_PXITEM_DTL.TRANMSTPK_FK = TRANMST_PK`.
+3. `VW_PLAN_DTL.TRANDTL_PK = FR_PXITEM_DTL.TRANDTLPK_FK`.
+4. `VW_PLAN_DTL.SMPL_REF_NO` is emitted as `il_reference`.

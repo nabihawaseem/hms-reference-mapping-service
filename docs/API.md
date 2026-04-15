@@ -8,6 +8,7 @@ Framework: FastAPI (`api_service/main.py`)
 - `GET /v1/health` is public.
 - `POST /v1/process` and `POST /v1/process-folder` require:
   - Header: `Authorization: Bearer <API_BEARER_TOKEN>`
+- `POST /enrich-csv` is currently public (no bearer dependency wired).
 - Auth failures return `401` with:
   - `detail.error_code = "unauthorized"`
   - `WWW-Authenticate: Bearer`
@@ -19,6 +20,7 @@ Framework: FastAPI (`api_service/main.py`)
 | `GET` | `/v1/health` | Liveness check |
 | `POST` | `/v1/process` | Process one PDF (upload or server file path) |
 | `POST` | `/v1/process-folder` | Process all `.pdf` files in a folder |
+| `POST` | `/enrich-csv` | Enrich one uploaded CSV using Oracle-backed IL/PS enrichment |
 
 ---
 
@@ -157,6 +159,56 @@ Response model: `ProcessFolderResponse`
     "needs_approval_rows": 9
   },
   "files": []
+}
+```
+
+---
+
+## `POST /enrich-csv`
+
+Content type:
+
+- `multipart/form-data`
+- required file field: `file`
+- file extension must be `.csv` (case-insensitive)
+
+Behavior:
+
+1. Saves upload to a temporary `.csv` file.
+2. Loads CSV into pandas.
+3. Runs `proxy_enrichment.enrichment.enrich_dataframe(df)`.
+4. Writes temporary `_enriched.csv`.
+5. Returns summary JSON (temporary files are deleted in `finally`).
+
+Success response:
+
+```json
+{
+  "status": "success",
+  "input_rows": 123,
+  "output_rows": 456,
+  "skip_summary": {
+    "proxy_not_found": 2,
+    "missing_proxy_code": 1
+  }
+}
+```
+
+Error behavior:
+
+- `400` when uploaded file is not `.csv`:
+
+```json
+{
+  "detail": "Only CSV files allowed"
+}
+```
+
+- `500` for runtime failures:
+
+```json
+{
+  "detail": "<exception message>"
 }
 ```
 
