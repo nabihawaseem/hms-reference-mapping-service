@@ -190,21 +190,21 @@ Success response:
     "missing_proxy_code": 1
   },
   "columns": [
+    "Proxy",
+    "Quantity",
+    "WC Date",
     "proxy_code",
     "il_reference",
-    "ps_code",
-    "mapping_status",
-    "qty",
-    "loading_date"
+    "ps_code"
   ],
   "rows": [
     {
-      "proxy_code": "3732",
+      "Proxy": 3732,
+      "Quantity": 9083.33,
+      "WC Date": "2026-06-21",
+      "proxy_code": "PX-003732",
       "il_reference": "186-4446-04-R00-V00",
-      "ps_code": null,
-      "mapping_status": "IL_MAPPED_PS_MISSING",
-      "qty": "10",
-      "loading_date": "2026-06-21"
+      "ps_code": null
     }
   ]
 }

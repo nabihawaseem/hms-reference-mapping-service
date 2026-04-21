@@ -22,9 +22,9 @@ def test_enrich_csv_rejects_non_csv_upload() -> None:
 def test_enrich_csv_returns_enriched_rows_payload(monkeypatch) -> None:
     def _fake_enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         enriched_df = df.copy()
+        enriched_df["proxy_code"] = "PX-003732"
         enriched_df["il_reference"] = "IL-100"
         enriched_df["ps_code"] = "PS-100"
-        enriched_df["mapping_status"] = "IL_AND_PS_MAPPED"
         enriched_df.attrs["skip_reason_counts"] = {"proxy_not_found": 1}
         return enriched_df
 
@@ -42,15 +42,15 @@ def test_enrich_csv_returns_enriched_rows_payload(monkeypatch) -> None:
         "input_rows": 1,
         "output_rows": 1,
         "skip_summary": {"proxy_not_found": 1},
-        "columns": ["proxy", "qty", "wc_date", "il_reference", "ps_code", "mapping_status"],
+        "columns": ["proxy", "qty", "wc_date", "proxy_code", "il_reference", "ps_code"],
         "rows": [
             {
                 "proxy": 3732,
                 "qty": 10,
                 "wc_date": "2026-06-21",
+                "proxy_code": "PX-003732",
                 "il_reference": "IL-100",
                 "ps_code": "PS-100",
-                "mapping_status": "IL_AND_PS_MAPPED",
             }
         ],
     }

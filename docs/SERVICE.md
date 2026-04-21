@@ -196,10 +196,7 @@ High-level stage order:
    - color-filter IL candidates via DB `CLR_DESC` (non-destructive fallback when no color match)
    - allocate qty by history hook (stub) or max-size fallback
    - run PS mapping after IL allocation
-   - emit rows with status:
-     - `IL_AND_PS_MAPPED`
-     - `IL_MAPPED_PS_MISSING`
-     - `NO_IL`
+   - emit output rows preserving all input columns plus enriched `proxy_code`, `il_reference`, `ps_code`
 
 Diagnostics persisted to dataframe attributes include:
 

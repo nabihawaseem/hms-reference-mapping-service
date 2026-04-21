@@ -30,6 +30,7 @@ from proxy_enrichment.common import (
     to_clean_text,
     to_decimal,
     to_decimal_str,
+    to_full_proxy_code,
     to_optional_int,
     unique_non_null_values,
 )
@@ -73,11 +74,8 @@ def load_csv(path: str | Path) -> pd.DataFrame:
 
 
 def _build_output_columns(input_columns: list[str]) -> list[str]:
-    output_columns: list[str] = []
-    for column in ("proxy_code", "il_reference", "ps_code", "mapping_status", "qty", "loading_date"):
-        if column not in output_columns:
-            output_columns.append(column)
-    for column in input_columns:
+    output_columns: list[str] = list(input_columns)
+    for column in ("proxy_code", "il_reference", "ps_code"):
         if column not in output_columns:
             output_columns.append(column)
     return output_columns
@@ -86,34 +84,22 @@ def _build_output_columns(input_columns: list[str]) -> list[str]:
 def _build_base_row(
     row: pd.Series,
     proxy_column_name: str,
-    qty_column_name: str,
-    loading_date_column_name: str,
 ) -> dict[str, Any]:
     base = row.to_dict()
-    if "proxy_code" not in base:
-        base["proxy_code"] = row.get(proxy_column_name)
-    if "qty" not in base:
-        base["qty"] = row.get(qty_column_name)
-    if "loading_date" not in base:
-        base["loading_date"] = row.get(loading_date_column_name)
+    base["proxy_code"] = to_full_proxy_code(row.get(proxy_column_name))
     return base
 
 
 def _build_no_il_row(
     row: pd.Series,
     proxy_column_name: str,
-    qty_column_name: str,
-    loading_date_column_name: str,
 ) -> dict[str, Any]:
     output_row = _build_base_row(
         row=row,
         proxy_column_name=proxy_column_name,
-        qty_column_name=qty_column_name,
-        loading_date_column_name=loading_date_column_name,
     )
     output_row["il_reference"] = pd.NA
     output_row["ps_code"] = pd.NA
-    output_row["mapping_status"] = "NO_IL"
     return output_row
 
 
@@ -247,8 +233,6 @@ def enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     _build_no_il_row(
                         row=row,
                         proxy_column_name=proxy_column_name,
-                        qty_column_name=qty_column_name,
-                        loading_date_column_name=loading_date_column_name,
                     )
                 )
                 stage_debug["final_emitted_row_count"] = 1
@@ -288,8 +272,6 @@ def enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     _build_no_il_row(
                         row=row,
                         proxy_column_name=proxy_column_name,
-                        qty_column_name=qty_column_name,
-                        loading_date_column_name=loading_date_column_name,
                     )
                 )
                 stage_debug["final_emitted_row_count"] = 1
@@ -357,8 +339,6 @@ def enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     _build_no_il_row(
                         row=row,
                         proxy_column_name=proxy_column_name,
-                        qty_column_name=qty_column_name,
-                        loading_date_column_name=loading_date_column_name,
                     )
                 )
                 stage_debug["final_emitted_row_count"] = 1
@@ -415,8 +395,6 @@ def enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     _build_no_il_row(
                         row=row,
                         proxy_column_name=proxy_column_name,
-                        qty_column_name=qty_column_name,
-                        loading_date_column_name=loading_date_column_name,
                     )
                 )
                 stage_debug["final_emitted_row_count"] = 1
@@ -545,13 +523,9 @@ def enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     enriched_row = _build_base_row(
                         row=row,
                         proxy_column_name=proxy_column_name,
-                        qty_column_name=qty_column_name,
-                        loading_date_column_name=loading_date_column_name,
                     )
                     enriched_row["il_reference"] = il_reference
-                    enriched_row["qty"] = allocation_item.get("allocated_qty")
                     enriched_row["ps_code"] = pd.NA
-                    enriched_row["mapping_status"] = "IL_MAPPED_PS_MISSING"
                     enriched_rows.append(enriched_row)
                     emitted_count += 1
                     emitted_il_references_after_ps.add(il_reference)
@@ -562,13 +536,9 @@ def enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     enriched_row = _build_base_row(
                         row=row,
                         proxy_column_name=proxy_column_name,
-                        qty_column_name=qty_column_name,
-                        loading_date_column_name=loading_date_column_name,
                     )
                     enriched_row["il_reference"] = il_reference
-                    enriched_row["qty"] = allocation_item.get("allocated_qty")
                     enriched_row["ps_code"] = ps_code
-                    enriched_row["mapping_status"] = "IL_AND_PS_MAPPED"
                     enriched_rows.append(enriched_row)
                     emitted_count += 1
                     emitted_il_references_after_ps.add(il_reference)
@@ -583,8 +553,6 @@ def enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
                     _build_no_il_row(
                         row=row,
                         proxy_column_name=proxy_column_name,
-                        qty_column_name=qty_column_name,
-                        loading_date_column_name=loading_date_column_name,
                     )
                 )
                 stage_debug["final_emitted_row_count"] = 1

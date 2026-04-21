@@ -37,18 +37,11 @@ Other columns are preserved.
 
 Output rows include at least:
 
+- all original input columns (preserved as-is)
 - `proxy_code`
+  - normalized to full format when numeric input is provided (example: `3732` -> `PX-003732`)
 - `il_reference`
 - `ps_code`
-- `mapping_status`
-- `qty` (allocated qty)
-- `loading_date`
-
-`mapping_status` values:
-
-- `IL_AND_PS_MAPPED`
-- `IL_MAPPED_PS_MISSING`
-- `NO_IL`
 
 ## Database Access Pattern
 
@@ -83,10 +76,10 @@ Per input row:
    - fallback to max-size IL using `SIZE_DESC` parsing
    - if still empty, enforce non-empty selection via `ensure_non_empty_il_selection(...)`
 6. PS mapping after IL allocation:
-    - if PS exists, emit `IL_AND_PS_MAPPED`
-    - if PS missing, still emit row with `ps_code = NA` and `IL_MAPPED_PS_MISSING`
+    - if PS exists, emit `ps_code`
+    - if PS missing, emit row with `ps_code = NA`
 
-Rows with no IL at all emit `NO_IL` and are tracked as dropped stages.
+Rows with no IL at all emit `il_reference = NA` and are tracked as dropped stages.
 
 ## How IL Reference Is Matched To Proxy Code
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -19,6 +20,9 @@ COLOR_HINT_CANDIDATE_COLUMNS = (
     "program_text",
 )
 COLOR_HINT_KEYWORDS = ("BLACK", "WHITE", "GREY", "GRAY", "NAVY", "BLUE", "PINK")
+_DIGITS_ONLY_PATTERN = re.compile(r"^\d+$")
+_PX_DIGITS_PATTERN = re.compile(r"^PX[-_\s]*0*(\d+)$", re.IGNORECASE)
+_DECIMAL_WHOLE_NUMBER_PATTERN = re.compile(r"^\d+\.0+$")
 
 
 def normalize_column_key(column_name: str) -> str:
@@ -56,6 +60,27 @@ def to_clean_text(value: Any) -> str | None:
     if text.lower() == "nan":
         return None
     return text
+
+
+def to_full_proxy_code(value: Any) -> str | None:
+    cleaned_proxy_code = to_clean_text(value)
+    if cleaned_proxy_code is None:
+        return None
+
+    if _DIGITS_ONLY_PATTERN.match(cleaned_proxy_code):
+        return f"PX-{int(cleaned_proxy_code):06d}"
+
+    if _DECIMAL_WHOLE_NUMBER_PATTERN.match(cleaned_proxy_code):
+        return f"PX-{int(float(cleaned_proxy_code)):06d}"
+
+    px_match = _PX_DIGITS_PATTERN.match(cleaned_proxy_code)
+    if px_match:
+        return f"PX-{int(px_match.group(1)):06d}"
+
+    normalized = cleaned_proxy_code.upper()
+    if normalized.startswith("PX"):
+        return normalized
+    return cleaned_proxy_code
 
 
 def get_row_value(row: dict[str, Any], key: str) -> Any:
