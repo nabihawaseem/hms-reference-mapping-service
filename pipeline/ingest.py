@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 import re
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,35 @@ def _coerce_optional_float(value: Any) -> float | None:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
     return float(value)
+
+
+def _month_name_from_iso_date(value: Any) -> str | None:
+    text = _clean_text(str(value) if value is not None else "")
+    if not text:
+        return None
+    try:
+        month_name = date.fromisoformat(text).strftime("%B")
+    except ValueError:
+        return None
+    return month_name if month_name in _MONTH_COLUMNS else None
+
+
+def _resolve_month_name(
+    month_name: Any,
+    wc_date: Any,
+    we_date: Any,
+) -> str | None:
+    cleaned_month_name = _clean_text(str(month_name) if month_name is not None else "")
+    if cleaned_month_name:
+        normalized_month_name = cleaned_month_name.title()
+        if normalized_month_name in _MONTH_COLUMNS:
+            return normalized_month_name
+
+    month_from_wc = _month_name_from_iso_date(wc_date)
+    if month_from_wc is not None:
+        return month_from_wc
+
+    return _month_name_from_iso_date(we_date)
 
 
 def _coerce_dict_of_ints(value: Any) -> dict[str, int]:
@@ -278,6 +308,8 @@ def _build_period_amount_records(
                     "end_date": metadata.end_date,
                     "month_name": metadata.month_name,
                     "month_number": metadata.month_number,
+                    "pair_pack": None,
+                    "adj_amount": None,
                     "amount": int(amount),
                 }
             )
@@ -308,6 +340,8 @@ def _build_period_amount_records(
                 "end_date": metadata.end_date if metadata is not None else None,
                 "month_name": metadata.month_name if metadata is not None else None,
                 "month_number": metadata.month_number if metadata is not None else None,
+                "pair_pack": None,
+                "adj_amount": None,
                 "amount": amount,
             }
         )
@@ -339,25 +373,86 @@ def _derive_monthly_values_from_period_records(frame: pd.DataFrame) -> pd.DataFr
         return empty_months
 
     records_frame = pd.DataFrame(normalized_records.tolist(), index=normalized_records.index)
-    if "month_name" not in records_frame.columns or "amount" not in records_frame.columns:
+    if "amount" not in records_frame.columns:
         return empty_months
 
-    records_frame["month_name"] = records_frame["month_name"].astype(str)
+    if "month_name" not in records_frame.columns:
+        records_frame["month_name"] = None
+    if "wc_date" not in records_frame.columns:
+        records_frame["wc_date"] = None
+    if "we_date" not in records_frame.columns:
+        records_frame["we_date"] = None
+
+    records_frame["resolved_month_name"] = records_frame.apply(
+        lambda row: _resolve_month_name(
+            row.get("month_name"),
+            row.get("wc_date"),
+            row.get("we_date"),
+        ),
+        axis=1,
+    )
     records_frame["amount"] = pd.to_numeric(records_frame["amount"], errors="coerce")
     records_frame = records_frame[
-        records_frame["month_name"].isin(_MONTH_COLUMNS)
+        records_frame["resolved_month_name"].isin(_MONTH_COLUMNS)
     ].dropna(subset=["amount"])
     if records_frame.empty:
         return empty_months
 
     monthly_totals = (
-        records_frame.groupby([records_frame.index, "month_name"])["amount"]
+        records_frame.groupby([records_frame.index, "resolved_month_name"])["amount"]
         .sum()
-        .unstack("month_name")
+        .unstack("resolved_month_name")
         .reindex(index=frame.index)
         .reindex(columns=_MONTH_COLUMNS)
     )
     return monthly_totals.astype("float64")
+
+
+def _normalize_period_record(record: Any) -> dict[str, Any] | None:
+    if isinstance(record, SourcePeriodAmount):
+        return record.model_dump(mode="python")
+    if isinstance(record, dict):
+        return dict(record)
+    return None
+
+
+def _enrich_period_amount_records(frame: pd.DataFrame) -> None:
+    if "period_amount_records" not in frame.columns:
+        return
+
+    for row_index, raw_records in frame["period_amount_records"].items():
+        if not isinstance(raw_records, list):
+            continue
+
+        row_pair_pack = _coerce_optional_int(frame.at[row_index, "pair_pack"])
+        resolved_pair_pack = row_pair_pack if row_pair_pack is not None and row_pair_pack > 0 else 1
+        enriched_records: list[dict[str, Any]] = []
+
+        for raw_record in raw_records:
+            normalized_record = _normalize_period_record(raw_record)
+            if normalized_record is None:
+                continue
+
+            record_pair_pack = _coerce_optional_int(normalized_record.get("pair_pack"))
+            if record_pair_pack is None or record_pair_pack <= 0:
+                record_pair_pack = resolved_pair_pack
+
+            amount_value = _coerce_optional_float(normalized_record.get("amount"))
+            adj_amount_value = _coerce_optional_float(normalized_record.get("adj_amount"))
+            if adj_amount_value is None and amount_value is not None:
+                adj_amount_value = amount_value * float(record_pair_pack) / 12.0
+
+            resolved_month_name = _resolve_month_name(
+                normalized_record.get("month_name"),
+                normalized_record.get("wc_date"),
+                normalized_record.get("we_date"),
+            )
+            normalized_record["month_name"] = resolved_month_name
+            normalized_record["pair_pack"] = record_pair_pack
+            normalized_record["adj_amount"] = adj_amount_value
+            enriched_records.append(normalized_record)
+
+        frame.at[row_index, "period_amount_records"] = enriched_records
 
 
 def add_pair_pack_adjustments(df: pd.DataFrame) -> pd.DataFrame:
@@ -381,6 +476,7 @@ def add_pair_pack_adjustments(df: pd.DataFrame) -> pd.DataFrame:
         .fillna(1)
         .astype("int64")
     )
+    _enrich_period_amount_records(frame)
 
     monthly_values_from_columns = (
         frame.reindex(columns=_MONTH_COLUMNS)

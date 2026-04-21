@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from db.oracle_connection import get_connection
@@ -87,6 +88,9 @@ SELECT SIZE_ID, SIZE_DESC
 FROM SMPL.SMPL_SIZE_MST
 """
 
+_DIGITS_ONLY_PATTERN = re.compile(r"^\d+$")
+_PX_DIGITS_PATTERN = re.compile(r"^PX[-_\s]*0*(\d+)$", re.IGNORECASE)
+
 
 def get_managed_connection(connection: Any | None) -> tuple[Any, bool]:
     if connection is not None:
@@ -116,19 +120,83 @@ def build_in_clause(prefix: str, values: list[Any]) -> tuple[str, dict[str, Any]
     return ", ".join(bind_names), bind_values
 
 
+def _extract_proxy_numeric_token(proxy_code: Any) -> str | None:
+    cleaned_proxy_code = to_clean_text(proxy_code)
+    if cleaned_proxy_code is None:
+        return None
+
+    if _DIGITS_ONLY_PATTERN.match(cleaned_proxy_code):
+        return str(int(cleaned_proxy_code))
+
+    px_match = _PX_DIGITS_PATTERN.match(cleaned_proxy_code)
+    if px_match:
+        return str(int(px_match.group(1)))
+
+    return None
+
+
+def _build_proxy_code_variants(proxy_code: Any) -> list[str]:
+    cleaned_proxy_code = to_clean_text(proxy_code)
+    if cleaned_proxy_code is None:
+        return []
+
+    variants: list[str] = []
+
+    def _add_variant(candidate: Any) -> None:
+        cleaned_candidate = to_clean_text(candidate)
+        if cleaned_candidate is None or cleaned_candidate in variants:
+            return
+        variants.append(cleaned_candidate)
+
+    _add_variant(cleaned_proxy_code)
+    numeric_token = _extract_proxy_numeric_token(cleaned_proxy_code)
+    if numeric_token is not None:
+        _add_variant(numeric_token)
+        _add_variant(f"PX-{int(numeric_token):06d}")
+
+    return variants
+
+
+def _build_proxy_variant_lookup(
+    proxy_codes: list[str],
+) -> tuple[list[str], dict[str, list[str]]]:
+    variant_to_input_codes: dict[str, list[str]] = {}
+
+    for proxy_code in proxy_codes:
+        for variant in _build_proxy_code_variants(proxy_code):
+            variant_to_input_codes.setdefault(variant, [])
+            if proxy_code not in variant_to_input_codes[variant]:
+                variant_to_input_codes[variant].append(proxy_code)
+
+    lookup_codes = list(variant_to_input_codes.keys())
+    return lookup_codes, variant_to_input_codes
+
+
+def _resolve_input_proxy_codes(
+    db_proxy_code: Any,
+    variant_to_input_codes: dict[str, list[str]],
+) -> list[str]:
+    cleaned_db_proxy_code = to_clean_text(db_proxy_code)
+    if cleaned_db_proxy_code is None:
+        return []
+
+    resolved_input_codes: list[str] = []
+    for candidate in (cleaned_db_proxy_code, _extract_proxy_numeric_token(cleaned_db_proxy_code)):
+        if candidate is None:
+            continue
+        for input_code in variant_to_input_codes.get(candidate, []):
+            if input_code not in resolved_input_codes:
+                resolved_input_codes.append(input_code)
+
+    return resolved_input_codes
+
+
 def get_pxitem_pk(proxy_code: str, connection: Any | None = None) -> int | None:
-    conn, should_close = get_managed_connection(connection)
-    cursor = conn.cursor()
-    try:
-        cursor.execute(PXITEM_SQL, {"proxy_code": proxy_code})
-        row = cursor.fetchone()
-        if not row:
-            return None
-        return to_optional_int(row[0])
-    finally:
-        cursor.close()
-        if should_close:
-            conn.close()
+    cleaned_proxy_code = to_clean_text(proxy_code)
+    if cleaned_proxy_code is None:
+        return None
+    pxitem_map = fetch_pxitem_map([cleaned_proxy_code], connection=connection)
+    return pxitem_map.get(cleaned_proxy_code)
 
 
 def get_plan_rows(pxitem_pk: int, connection: Any | None = None) -> list[dict[str, Any]]:
@@ -212,8 +280,12 @@ def fetch_pxitem_map(
     if not cleaned_proxy_codes:
         return {}
 
+    lookup_codes, variant_to_input_codes = _build_proxy_variant_lookup(cleaned_proxy_codes)
+    if not lookup_codes:
+        return {}
+
     conn, should_close = get_managed_connection(connection)
-    in_clause, bind_values = build_in_clause("px", cleaned_proxy_codes)
+    in_clause, bind_values = build_in_clause("px", lookup_codes)
     sql = BATCH_PXITEM_SQL_TEMPLATE.format(in_clause=in_clause)
 
     cursor = conn.cursor()
@@ -231,8 +303,9 @@ def fetch_pxitem_map(
         pxitem_pk = to_optional_int(get_row_value(row, "TRANMST_PK"))
         if proxy_code is None or pxitem_pk is None:
             continue
-        if proxy_code not in pxitem_map:
-            pxitem_map[proxy_code] = pxitem_pk
+        for input_proxy_code in _resolve_input_proxy_codes(proxy_code, variant_to_input_codes):
+            if input_proxy_code not in pxitem_map:
+                pxitem_map[input_proxy_code] = pxitem_pk
     return pxitem_map
 
 
@@ -244,8 +317,12 @@ def fetch_plan_rows_batch(
     if not cleaned_proxy_codes:
         return {}
 
+    lookup_codes, variant_to_input_codes = _build_proxy_variant_lookup(cleaned_proxy_codes)
+    if not lookup_codes:
+        return {}
+
     conn, should_close = get_managed_connection(connection)
-    in_clause, bind_values = build_in_clause("pl", cleaned_proxy_codes)
+    in_clause, bind_values = build_in_clause("pl", lookup_codes)
     sql = BATCH_PLAN_SQL_TEMPLATE.format(in_clause=in_clause)
 
     cursor = conn.cursor()
@@ -262,7 +339,8 @@ def fetch_plan_rows_batch(
         proxy_code = to_clean_text(get_row_value(row, "PXITEM_CODE"))
         if proxy_code is None:
             continue
-        plan_map.setdefault(proxy_code, []).append(row)
+        for input_proxy_code in _resolve_input_proxy_codes(proxy_code, variant_to_input_codes):
+            plan_map.setdefault(input_proxy_code, []).append(row)
     return plan_map
 
 

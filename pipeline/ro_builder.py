@@ -44,6 +44,7 @@ _MST_COLUMNS = [
     "GEN_IDS",
     "GEN_ID_STATUS",
     "NDL_ID",
+    "NDL_DESC",
     "PRODCATG_ID",
     "MATCH_CONFIDENCE",
     "MATCH_REASON",
@@ -96,6 +97,7 @@ class ROEntryMstPayload(BaseModel):
     gen_ids: list[int] = Field(default_factory=list)
     gen_id_status: str | None = None
     ndl_id: int | None = None
+    ndl_desc: str | None = None
     prodcatg_id: int | None = None
     status: str
 
@@ -329,6 +331,7 @@ def build_ro_payload(
                 "GEN_IDS": _join_int_list(match_result.gen_ids),
                 "GEN_ID_STATUS": match_result.enrichment_status,
                 "NDL_ID": match_result.ndl_id,
+                "NDL_DESC": match_result.ndl_desc,
                 "PRODCATG_ID": match_result.prodcatg_id,
                 "MATCH_CONFIDENCE": match_result.confidence,
                 "MATCH_REASON": match_result.reason,
@@ -452,6 +455,7 @@ def build_ro_payloads(
                     gen_ids=list(match_result.gen_ids),
                     gen_id_status=match_result.enrichment_status,
                     ndl_id=match_result.ndl_id,
+                    ndl_desc=match_result.ndl_desc,
                     prodcatg_id=match_result.prodcatg_id,
                     status=match_result.status,
                 ),

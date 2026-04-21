@@ -33,7 +33,7 @@ The pipeline catches exceptions and returns partial state instead of raising.
 | `pipeline/ro_builder.py` | Build RO payload dataframe sheets and compatibility payload models |
 | `pipeline/mapping_cache.py` | Strict load/validate of `data/mapped_data.json` |
 | `proxy_enrichment/enrichment.py` | Standalone CSV enrichment orchestrator (proxy -> IL allocation -> PS mapping) |
-| `proxy_enrichment/db.py` | Oracle SQL queries and batched data fetch helpers for enrichment |
+| `proxy_enrichment/db_access.py` | Oracle SQL queries and batched data fetch helpers for enrichment |
 | `proxy_enrichment/allocation.py` | Color filtering, size fallback, allocation, and PS resolution helpers |
 | `proxy_enrichment/common.py` | Shared normalization, typing, numeric helpers, and constants for enrichment |
 | `api_service/routes/enrichment.py` | API endpoint `POST /enrich-csv` for CSV upload enrichment |

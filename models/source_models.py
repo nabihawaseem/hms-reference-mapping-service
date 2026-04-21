@@ -36,6 +36,8 @@ class SourcePeriodAmount(BaseModel):
     end_date: str | None = None
     month_name: str | None = None
     month_number: int | None = None
+    pair_pack: int | None = None
+    adj_amount: float | None = None
     amount: int
 
 

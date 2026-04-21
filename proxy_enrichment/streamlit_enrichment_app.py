@@ -39,7 +39,7 @@ def main() -> None:
         return
 
     st.subheader("Input DataFrame")
-    st.dataframe(input_df, use_container_width=True, height=320)
+    st.dataframe(input_df, width="stretch", height=320)
 
     if not st.button("Run enrichment", type="primary"):
         return
@@ -61,11 +61,11 @@ def main() -> None:
     st.caption(f"Input rows with zero output rows: {skipped_input_rows}")
 
     st.subheader("Output DataFrame")
-    st.dataframe(output_df, use_container_width=True, height=360)
+    st.dataframe(output_df, width="stretch", height=360)
 
     if skipped_rows:
         st.subheader("Skipped Rows Log")
-        st.dataframe(pd.DataFrame(skipped_rows), use_container_width=True, height=260)
+        st.dataframe(pd.DataFrame(skipped_rows), width="stretch", height=260)
 
     st.download_button(
         label="Download enriched CSV",

@@ -10,7 +10,7 @@ Primary code:
 
 - `proxy_enrichment/enrichment.py`
   - main orchestrator (`enrich_dataframe`) for batch fetch, row-wise stage flow, output emission, and diagnostics
-- `proxy_enrichment/db.py`
+- `proxy_enrichment/db_access.py`
   - Oracle SQL and batched DB fetch helpers (`PXITEM`, plan rows, size master, PS rows)
 - `proxy_enrichment/allocation.py`
   - color-hint filtering, size fallback selection, qty allocation, and PS candidate post-processing

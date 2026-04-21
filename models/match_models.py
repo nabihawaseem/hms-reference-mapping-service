@@ -27,9 +27,11 @@ class MatchResult(BaseModel):
     top_candidates: list[MatchCandidate] = Field(default_factory=list)
     gen_id: int | None = None
     ndl_id: int | None = None
+    ndl_desc: str | None = None
     prodcatg_id: int | None = None
     gen_ids: list[int] = Field(default_factory=list)
     ndl_ids: list[int] = Field(default_factory=list)
+    ndl_descs: list[str] = Field(default_factory=list)
     prodcatg_ids: list[int] = Field(default_factory=list)
     enrichment_attempted: bool = False
     enrichment_status: str = "not_attempted"

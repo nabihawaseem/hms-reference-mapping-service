@@ -174,11 +174,9 @@ Content type:
 
 Behavior:
 
-1. Saves upload to a temporary `.csv` file.
-2. Loads CSV into pandas.
-3. Runs `proxy_enrichment.enrichment.enrich_dataframe(df)`.
-4. Writes temporary `_enriched.csv`.
-5. Returns summary JSON (temporary files are deleted in `finally`).
+1. Reads uploaded CSV into pandas.
+2. Runs `proxy_enrichment.enrichment.enrich_dataframe(df)`.
+3. Returns enriched rows in JSON along with summary counts.
 
 Success response:
 
@@ -190,7 +188,25 @@ Success response:
   "skip_summary": {
     "proxy_not_found": 2,
     "missing_proxy_code": 1
-  }
+  },
+  "columns": [
+    "proxy_code",
+    "il_reference",
+    "ps_code",
+    "mapping_status",
+    "qty",
+    "loading_date"
+  ],
+  "rows": [
+    {
+      "proxy_code": "3732",
+      "il_reference": "186-4446-04-R00-V00",
+      "ps_code": null,
+      "mapping_status": "IL_MAPPED_PS_MISSING",
+      "qty": "10",
+      "loading_date": "2026-06-21"
+    }
+  ]
 }
 ```
 

@@ -33,7 +33,7 @@ from proxy_enrichment.common import (
     to_optional_int,
     unique_non_null_values,
 )
-from proxy_enrichment.db import (
+from proxy_enrichment.db_access import (
     build_in_clause,
     fetch_plan_rows_batch,
     fetch_ps_map,

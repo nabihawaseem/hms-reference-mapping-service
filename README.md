@@ -105,6 +105,79 @@ Open Swagger UI:
 
 Deployment-focused startup and preflight instructions are in `DEPLOYMENT.md`.
 
+## API smoke tests (PowerShell)
+
+Run these commands one by one in PowerShell from repo root (`c:\Users\Lenovo\Documents\proxy_mapping_pipeline`).
+
+1. Resolve env from `.env` (including `API_BEARER_TOKEN`, Oracle vars, host/port if present):
+
+```powershell
+Get-Content .env | ForEach-Object {
+  if ($_ -notmatch '^\s*#' -and $_ -match '=') {
+    $parts = $_ -split '=', 2
+    $name = $parts[0].Trim()
+    $value = $parts[1].Trim().Trim('"').Trim("'")
+    if ($name) { Set-Item -Path "Env:$name" -Value $value }
+  }
+}
+if (-not $env:API_BEARER_TOKEN) { $env:API_BEARER_TOKEN = "nabiha123" }
+if (-not $env:API_HOST) { $env:API_HOST = "127.0.0.1" }
+if (-not $env:API_PORT) { $env:API_PORT = "8000" }
+```
+
+2. Start API server:
+
+```powershell
+.\venv\Scripts\python -m uvicorn api_service.main:app --host $env:API_HOST --port $env:API_PORT
+```
+
+3. In a new PowerShell terminal, prepare variables:
+
+```powershell
+$BASE = "http://127.0.0.1:$env:API_PORT"
+$TOKEN = $env:API_BEARER_TOKEN
+$PDF = (Resolve-Path "input\KEYLINES - AW26 SOCKS - INTERLOOP LIMITED.pdf").Path
+$BODY = @{ file_path = $PDF; mode = "parse_only" } | ConvertTo-Json -Compress
+```
+
+4. `GET /v1/health`:
+
+```powershell
+curl.exe -s "$BASE/v1/health"
+```
+
+5. `POST /enrich-csv` (valid CSV upload):
+
+```powershell
+curl.exe -s -X POST "$BASE/enrich-csv" -F "file=@input\TRO-MRP\Proxy-approved-rows(in).csv;type=text/csv"
+```
+
+6. `POST /v1/process` without auth (expected `401`):
+
+```powershell
+curl.exe -s -X POST "$BASE/v1/process" -H "Content-Type: application/json" -d "$BODY"
+```
+
+7. `POST /v1/process` with auth (multipart, `parse_only`):
+
+```powershell
+curl.exe -s -X POST "$BASE/v1/process" -H "Authorization: Bearer $TOKEN" -F "file=@input\KEYLINES - AW26 SOCKS - INTERLOOP LIMITED.pdf;type=application/pdf" -F "mode=parse_only"
+```
+
+8. `POST /v1/process` with auth (multipart, `full`):
+
+```powershell
+curl.exe -s -X POST "$BASE/v1/process" -H "Authorization: Bearer $TOKEN" -F "file=@input\KEYLINES - AW26 SOCKS - INTERLOOP LIMITED.pdf;type=application/pdf" -F "mode=full"
+```
+
+9. `POST /v1/process` with auth (JSON path mode):
+
+```powershell
+curl.exe -s -X POST "$BASE/v1/process" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d "$BODY"
+```
+
+Note: JSON path mode is restricted to files under `/data/project_files/PDS/Expriments/outlook-mail-service/downloads`.
+
 ## Run tests
 
 Run full test suite:

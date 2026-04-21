@@ -31,6 +31,19 @@ High-level flow:
 5. Classify non-confident or conflicting rows as exceptions.
 6. Build RO payload structures and map output to API responses.
 
+## Endpoint test commands (PowerShell)
+
+Use the full one-by-one command list in [../README.md](../README.md) under `API smoke tests (PowerShell)`.
+
+Quick command map:
+
+1. `GET /v1/health`
+2. `POST /enrich-csv` (CSV upload)
+3. `POST /v1/process` (unauthenticated check)
+4. `POST /v1/process` multipart `parse_only`
+5. `POST /v1/process` multipart `full`
+6. `POST /v1/process` JSON path mode
+
 ## Core code paths
 
 - API composition: `api_service/main.py`, `api_service/routes/v1.py`, `api_service/service.py`, `api_service/mapper.py`
