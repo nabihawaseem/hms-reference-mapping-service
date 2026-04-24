@@ -4,12 +4,8 @@ import logging
 
 from fastapi import FastAPI
 
-from api_service.config import get_settings, load_environment
-from api_service.routes.enrichment import router as enrichment_router
 from api_service.routes.v1 import router as v1_router
-
-load_environment()
-get_settings()
+from mapping_core.service import initialize_proxy_catalog
 
 
 def _configure_logging() -> None:
@@ -29,9 +25,15 @@ def _configure_logging() -> None:
 _configure_logging()
 
 app = FastAPI(
-    title="Proxy Mapping Pipeline API",
+    title="Mapping Service",
     version="1.0.0",
-    description="Thin FastAPI wrapper around existing proxy mapping pipeline entrypoints.",
+    description="Standalone proxy mapping service exposing deterministic mapping endpoints.",
 )
+
+
+@app.on_event("startup")
+def _initialize_service_state() -> None:
+    initialize_proxy_catalog()
+
+
 app.include_router(v1_router)
-app.include_router(enrichment_router)

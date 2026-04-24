@@ -1,2 +1,1 @@
-"""FastAPI service layer for the proxy mapping pipeline."""
-
+"""FastAPI service layer for the standalone mapping-service."""

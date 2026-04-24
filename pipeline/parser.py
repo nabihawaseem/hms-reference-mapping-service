@@ -6,10 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from models.source_models import ParsedSourceRow
-from pipeline.ingest import filter_style_rows, prepare_source_rows
 from utils.decorators import log_step, time_execution
 
 _CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "normalization_rules.json"
@@ -467,8 +464,3 @@ def parse_rows(rows: list[ParsedSourceRow]) -> list[ParsedSourceRow]:
         )
 
     return parsed_rows
-
-
-def parse_source_records(frame: pd.DataFrame) -> list[ParsedSourceRow]:
-    """Convert a dataframe into normalized parsed source rows."""
-    return parse_rows(prepare_source_rows(filter_style_rows(frame)))

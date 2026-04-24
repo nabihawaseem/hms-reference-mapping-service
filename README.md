@@ -1,193 +1,146 @@
-﻿# Proxy Mapping Processing Service
+# Mapping Service
 
-This repository is trimmed for server deployment of the FastAPI processing service.
+Standalone FastAPI microservice for proxy description mapping.
 
-## What this repository now contains
+## Scope
 
-- FastAPI API service layer:
-  - `api_service/main.py`
-  - `api_service/routes/v1.py`
-  - `api_service/service.py`
-  - `api_service/mapper.py`
-  - `api_service/schemas.py`
-- Core pipeline modules used by API runtime:
-  - `run_pipeline.py`
-  - `pipeline/` (ingest, parser, matcher, exception handling, payload builder, parsing package)
-  - `models/`, `db/`, `utils/`
-- Runtime config and data assets:
-  - `config/normalization_rules.json`
-  - `config/scoring_rules.json`
-  - `config/thresholds.json`
+This repository now contains only mapping-service runtime code:
+
+- API layer: `api_service/main.py`, `api_service/routes/v1.py`, `api_service/schemas.py`
+- Mapping core: `mapping_core/service.py`
+- Mapping logic (preserved as-is):
+  - `pipeline/parser.py`
+  - `pipeline/matcher.py`
+  - `pipeline/candidate_retriever.py`
+  - `pipeline/mapping_cache.py`
+  - `pipeline/proxy_loader.py`
+- Shared models/config/data:
+  - `models/`
+  - `config/*.json`
   - `data/mapped_data.json`
-- Tests for API and pipeline behavior:
-  - `tests/`
+  - `db/oracle_connection.py`
 
-## Documentation
+Removed from scope:
 
-Detailed docs are in [`docs/`](./docs/README.md):
+- PDF ingestion/parsing pipeline
+- RO payload builder
+- CSV enrichment subsystem
+- legacy `/v1/process`, `/v1/process-folder`, `/enrich-csv`
 
-- [`docs/API.md`](./docs/API.md): endpoint contracts, auth, payloads, and error codes.
-- [`docs/SERVICE.md`](./docs/SERVICE.md): internal module architecture and pipeline behavior.
-- [`docs/CONFIGURATION.md`](./docs/CONFIGURATION.md): environment variables, runtime config files, and cache schema.
-
-## What was intentionally excluded from deployment scope
-
-Non-runtime and development-only assets were moved under `archive/`:
-
-- `archive/dev_only/streamlit_app.py` (legacy Streamlit UI)
-- `archive/dev_only/pipeline/llm_rerank.py` (placeholder/experimental module)
-- `archive/dev_only/sample_inputs/` (extra sample PDFs)
-- `archive/docs_legacy/` (legacy deep-dive documentation)
-
-Removed scratch/local artifacts:
-
-- `plan.txt`
-- `pdfplumber_raw.txt`
-
-## Runtime entrypoint
-
-FastAPI app entrypoint:
-
-- `api_service.main:app`
-
-Main API endpoints:
+## API Endpoints
 
 - `GET /v1/health`
-- `POST /v1/process`
-- `POST /v1/process-folder`
+- `POST /v1/map`
+- `POST /v1/map-batch`
 
-`/v1/process` and `/v1/process-folder` require:
-
-- `Authorization: Bearer ${API_BEARER_TOKEN}`
-
-`POST /v1/process` supports two input modes:
-
-- `multipart/form-data` with field `file` (PDF upload, n8n-friendly)
-- `application/json` with `{"file_path":"<absolute_path>","mode":"full|parse_only"}` (legacy)
-
-## Where main pipeline logic lives
-
-- `run_pipeline.py` orchestrates parse-only and full pipeline runs.
-- `pipeline/` contains ingest, parsing, matching, exception handling, proxy loading, and RO payload construction logic used by the API.
-
-## Run API locally
-
-Use one port value consistently for startup and requests.
-Example: if you start on `8001`, use `http://127.0.0.1:8001/...` in every curl/docs URL.
-
-Linux/macOS (bash):
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-export API_BEARER_TOKEN="change-me"
-export API_HOST="0.0.0.0"
-export API_PORT="8001"
-uvicorn api_service.main:app --host "${API_HOST}" --port "${API_PORT}"
-```
-
-Windows (PowerShell):
+## Run Locally
 
 ```powershell
-python -m venv venv
-.\venv\Scripts\Activate.ps1
+cd c:\Users\Lenovo\Documents\proxy_mapping_pipeline
 pip install -r requirements.txt
-$env:API_BEARER_TOKEN="change-me"
-$env:API_HOST="0.0.0.0"
-$env:API_PORT="8001"
-uvicorn api_service.main:app --host $env:API_HOST --port $env:API_PORT
+uvicorn api_service.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open Swagger UI:
+Swagger UI:
 
-- `http://127.0.0.1:${API_PORT}/docs`
+- `http://127.0.0.1:8000/docs`
 
-Deployment-focused startup and preflight instructions are in `DEPLOYMENT.md`.
-
-## API smoke tests (PowerShell)
-
-Run these commands one by one in PowerShell from repo root (`c:\Users\Lenovo\Documents\proxy_mapping_pipeline`).
-
-1. Resolve env from `.env` (including `API_BEARER_TOKEN`, Oracle vars, host/port if present):
+## Quick Smoke Test (PowerShell)
 
 ```powershell
-Get-Content .env | ForEach-Object {
-  if ($_ -notmatch '^\s*#' -and $_ -match '=') {
-    $parts = $_ -split '=', 2
-    $name = $parts[0].Trim()
-    $value = $parts[1].Trim().Trim('"').Trim("'")
-    if ($name) { Set-Item -Path "Env:$name" -Value $value }
-  }
+$base = "http://127.0.0.1:8000"
+
+Invoke-RestMethod -Method Get -Uri "$base/v1/health"
+
+Invoke-RestMethod -Method Post -Uri "$base/v1/map" -ContentType "application/json" -Body (@{
+  description = "MENS 3PK CREW SOCKS BLACK"
+} | ConvertTo-Json)
+
+Invoke-RestMethod -Method Post -Uri "$base/v1/map-batch" -ContentType "application/json" -Body (@{
+  rows = @(
+    @{ id = "row_1"; description = "MENS 3PK CREW SOCKS BLACK" },
+    @{ id = "row_2"; description = "MENS 3PK ANKLE SOCKS WHITE" }
+  )
+} | ConvertTo-Json -Depth 10)
+```
+
+## Batch Test Input (PowerShell)
+
+```powershell
+cd c:\Users\Lenovo\Documents\proxy_mapping_pipeline
+pip install -r requirements.txt
+uvicorn api_service.main:app --host 127.0.0.1 --port 8000 --reload
+$base = "http://127.0.0.1:8000"
+
+# 1) Health
+Invoke-RestMethod -Method Get -Uri "$base/v1/health"
+$base = "http://127.0.0.1:8000"
+$rows = @(
+  "BS 5PK SPORT TERRY ANKLE WHITE",
+  "5PK TERRY TRAINER LINER BLACK",
+  "5PK TERRY TRAINER LINER WHITE",
+  "5PK CREW BLACK",
+  "5PK CREW WHITE",
+  "7PK BLACK TRAINER",
+  "7PK WHITE TRAINER",
+  "BS 5PK SPORT TERRY ANKLE WHITE",
+  "BS 5PK SPORT TERRY AS STRIPE",
+  "5PK TERRY TRAINER LINERS BLACK",
+  "5PK TERRY TRAINER LINERS WHITE",
+  "7PK TRAINER BLACK",
+  "7PK TRAINER WHITE",
+  "BS 5PK SPORT TERRY ANKLE BLACK",
+  "BS 5PK SPORT TERRY ANKLE WHITE",
+  "5PK CORE TRAINER SOCKS WHITE",
+  "5PK CREW BLACK",
+  "5PK CREW WHITE",
+  "7PK TRAINER BLACK",
+  "7PK TRAINER WHITE"
+)
+
+$body = @{
+  rows = @()
 }
-if (-not $env:API_BEARER_TOKEN) { $env:API_BEARER_TOKEN = "nabiha123" }
-if (-not $env:API_HOST) { $env:API_HOST = "127.0.0.1" }
-if (-not $env:API_PORT) { $env:API_PORT = "8000" }
+for ($i=0; $i -lt $rows.Count; $i++) {
+  $body.rows += @{ id = "row_$($i+1)"; description = $rows[$i] }
+}
+
+Invoke-RestMethod -Method Post -Uri "$base/v1/map-batch" -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 20)
 ```
 
-2. Start API server:
+## Response Notes
+
+Each mapping response includes:
+
+- `status` from matcher output (not recomputed)
+- `best_match`
+- `top_candidates` (top 3 ranked candidates)
+- `diagnostics`:
+  - `parser` extracted structured attributes
+  - `matching` decision/debug metadata
+  - `proxy_cache` initialization metadata
+
+## Tests
 
 ```powershell
-.\venv\Scripts\python -m uvicorn api_service.main:app --host $env:API_HOST --port $env:API_PORT
+python -m unittest discover -s tests -p "test_*.py"
 ```
 
-3. In a new PowerShell terminal, prepare variables:
 
-```powershell
-$BASE = "http://127.0.0.1:$env:API_PORT"
-$TOKEN = $env:API_BEARER_TOKEN
-$PDF = (Resolve-Path "input\KEYLINES - AW26 SOCKS - INTERLOOP LIMITED.pdf").Path
-$BODY = @{ file_path = $PDF; mode = "parse_only" } | ConvertTo-Json -Compress
-```
+# Docs Index
 
-4. `GET /v1/health`:
+- [API Reference](./API.md)
+- [Service Architecture](./SERVICE.md)
+- [Configuration](./CONFIGURATION.md)
 
-```powershell
-curl.exe -s "$BASE/v1/health"
-```
+## Summary
 
-5. `POST /enrich-csv` (valid CSV upload):
+This codebase is a standalone proxy mapping service.
 
-```powershell
-curl.exe -s -X POST "$BASE/enrich-csv" -F "file=@input\TRO-MRP\Proxy-approved-rows(in).csv;type=text/csv"
-```
+Request flow:
 
-6. `POST /v1/process` without auth (expected `401`):
-
-```powershell
-curl.exe -s -X POST "$BASE/v1/process" -H "Content-Type: application/json" -d "$BODY"
-```
-
-7. `POST /v1/process` with auth (multipart, `parse_only`):
-
-```powershell
-curl.exe -s -X POST "$BASE/v1/process" -H "Authorization: Bearer $TOKEN" -F "file=@input\KEYLINES - AW26 SOCKS - INTERLOOP LIMITED.pdf;type=application/pdf" -F "mode=parse_only"
-```
-
-8. `POST /v1/process` with auth (multipart, `full`):
-
-```powershell
-curl.exe -s -X POST "$BASE/v1/process" -H "Authorization: Bearer $TOKEN" -F "file=@input\KEYLINES - AW26 SOCKS - INTERLOOP LIMITED.pdf;type=application/pdf" -F "mode=full"
-```
-
-9. `POST /v1/process` with auth (JSON path mode):
-
-```powershell
-curl.exe -s -X POST "$BASE/v1/process" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d "$BODY"
-```
-
-Note: JSON path mode is restricted to files under `/data/project_files/PDS/Expriments/outlook-mail-service/downloads`.
-
-## Run tests
-
-Run full test suite:
-
-```bash
-python -m unittest
-```
-
-Run API tests only:
-
-```bash
-python -m unittest tests.test_api_service
-```
+1. API receives `/v1/map` or `/v1/map-batch`.
+2. `mapping_core.service` normalizes input via `pipeline.parser.parse_description`.
+3. Proxy catalog is loaded once and cached in memory.
+4. `pipeline.matcher.match_rows` runs deterministic matching (cache -> exact -> direct -> family).
+5. API returns status, best match, top-3 candidates, and diagnostics.

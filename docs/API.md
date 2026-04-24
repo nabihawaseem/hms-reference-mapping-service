@@ -1,28 +1,16 @@
 # API Reference
 
-Base router: `/v1`  
-Framework: FastAPI (`api_service/main.py`)
-
-## Authentication
-
-- `GET /v1/health` is public.
-- `POST /v1/process` and `POST /v1/process-folder` require:
-  - Header: `Authorization: Bearer <API_BEARER_TOKEN>`
-- `POST /enrich-csv` is currently public (no bearer dependency wired).
-- Auth failures return `401` with:
-  - `detail.error_code = "unauthorized"`
-  - `WWW-Authenticate: Bearer`
+Base path: `/v1`
 
 ## Endpoints
 
-| Method | Path | Purpose |
+| Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/v1/health` | Liveness check |
-| `POST` | `/v1/process` | Process one PDF (upload or server file path) |
-| `POST` | `/v1/process-folder` | Process all `.pdf` files in a folder |
-| `POST` | `/enrich-csv` | Enrich one uploaded CSV using Oracle-backed IL/PS enrichment |
+| `GET` | `/v1/health` | Service health |
+| `POST` | `/v1/map` | Map one description |
+| `POST` | `/v1/map-batch` | Map multiple rows |
 
----
+No authentication is required.
 
 ## `GET /v1/health`
 
@@ -34,248 +22,97 @@ Response:
 }
 ```
 
----
+## `POST /v1/map`
 
-## `POST /v1/process`
-
-`/process` supports two request modes.
-
-### Mode A: `multipart/form-data` (n8n-friendly)
-
-Fields:
-
-- `file` (required): uploaded PDF
-- `mode` (optional): `full` (default) or `parse_only`
-
-Response model: `N8NProcessResponse`
+Request:
 
 ```json
 {
-  "file_name": "sample.pdf",
-  "matched_rows": [
-    {
-      "source_row": "5PK WHITE SPORT SOCKS",
-      "proxy_code": "PX-001913",
-      "proxy_description": "5PK WHITE SPORT SOCKS",
-      "confidence": 0.97,
-      "pair_pack": 5,
-      "total_amount": 1200,
-      "total_adj_amount": 500,
-      "period_amount_records": []
-    }
+  "description": "MENS 3PK CREW SOCKS BLACK"
+}
+```
+
+Response:
+
+```json
+{
+  "input_description": "MENS 3PK CREW SOCKS BLACK",
+  "normalized_description": "MENS 3PK CREW BLACK",
+  "status": "review",
+  "best_match": {
+    "proxy_code": "PX-001234",
+    "proxy_description": "MENS 3PK CREW SOCKS WHITE",
+    "confidence": 0.83,
+    "decision_stage": "family_match"
+  },
+  "top_candidates": [
+    {"proxy_code": "PX-001234", "score": 0.83},
+    {"proxy_code": "PX-001111", "score": 0.79},
+    {"proxy_code": "PX-001099", "score": 0.76}
   ],
-  "unmatched_rows": [],
-  "error": null
-}
-```
-
-### Mode B: `application/json` (server-local file path)
-
-Body:
-
-```json
-{
-  "file_path": "/absolute/path/to/file.pdf",
-  "mode": "full"
-}
-```
-
-Rules:
-
-- `file_path` must be absolute.
-- `file_path` must end with `.pdf`.
-- `file_path` must be under:
-  - `/data/project_files/PDS/Expriments/outlook-mail-service/downloads`
-- file must exist, be a regular file, and be readable.
-
-Response model: `ProcessResponse`
-
-```json
-{
-  "status": "success",
-  "file_path": "/resolved/path/file.pdf",
-  "mode": "full",
-  "summary": {
-    "source_rows": 10,
-    "proxy_items": 4000,
-    "matched_rows": 7,
-    "review_rows": 3,
-    "no_match_rows": 0,
-    "exception_rows": 3,
-    "ro_payloads": 7,
-    "approved_rows": 6,
-    "needs_approval_rows": 4
-  },
-  "approved_rows": [],
-  "needs_approval_rows": [],
-  "errors": []
-}
-```
-
-`mode` values:
-
-- `full`: runs full matching pipeline.
-- `parse_only`: ingestion + parsing only; matching outputs remain empty.
-
----
-
-## `POST /v1/process-folder`
-
-Body:
-
-```json
-{
-  "input_folder": "/absolute/or/relative/folder",
-  "mode": "full"
-}
-```
-
-Behavior:
-
-- scans only immediate files in `input_folder`
-- includes only `.pdf` files (case-insensitive)
-- processes files one by one and aggregates summary totals
-- per-file failures are captured in `files[i].errors` instead of aborting the entire request
-
-Response model: `ProcessFolderResponse`
-
-```json
-{
-  "status": "success",
-  "input_folder": "/resolved/folder/path",
-  "mode": "full",
-  "total_files_found": 3,
-  "total_files_processed": 2,
-  "total_files_failed": 1,
-  "summary": {
-    "source_rows": 20,
-    "proxy_items": 8000,
-    "matched_rows": 13,
-    "review_rows": 7,
-    "no_match_rows": 0,
-    "exception_rows": 7,
-    "ro_payloads": 13,
-    "approved_rows": 11,
-    "needs_approval_rows": 9
-  },
-  "files": []
-}
-```
-
----
-
-## `POST /enrich-csv`
-
-Content type:
-
-- `multipart/form-data`
-- required file field: `file`
-- file extension must be `.csv` (case-insensitive)
-
-Behavior:
-
-1. Reads uploaded CSV into pandas.
-2. Runs `proxy_enrichment.enrichment.enrich_dataframe(df)`.
-3. Returns enriched rows in JSON along with summary counts.
-
-Success response:
-
-```json
-{
-  "status": "success",
-  "input_rows": 123,
-  "output_rows": 456,
-  "skip_summary": {
-    "proxy_not_found": 2,
-    "missing_proxy_code": 1
-  },
-  "columns": [
-    "Proxy",
-    "Quantity",
-    "WC Date",
-    "proxy_code",
-    "il_reference",
-    "ps_code"
-  ],
-  "rows": [
-    {
-      "Proxy": 3732,
-      "Quantity": 9083.33,
-      "WC Date": "2026-06-21",
-      "proxy_code": "PX-003732",
-      "il_reference": "186-4446-04-R00-V00",
-      "ps_code": null
-    }
-  ]
-}
-```
-
-Error behavior:
-
-- `400` when uploaded file is not `.csv`:
-
-```json
-{
-  "detail": "Only CSV files allowed"
-}
-```
-
-- `500` for runtime failures:
-
-```json
-{
-  "detail": "<exception message>"
-}
-```
-
----
-
-## Error format
-
-Most API validation/runtime errors use:
-
-```json
-{
-  "detail": {
-    "error_code": "invalid_file_path",
-    "message": "file_path must be an absolute path.",
-    "context": {
-      "file_path": "tmp/sample.pdf"
-    }
+  "diagnostics": {
+    "parser": {},
+    "matching": {},
+    "proxy_cache": {}
   }
 }
 ```
 
-Common `error_code` values:
+`status` values:
 
-- `unauthorized`
-- `invalid_mode`
-- `invalid_json_body`
-- `missing_file`
-- `missing_file_path`
-- `invalid_file_path`
-- `unsupported_file_type`
-- `path_outside_allowed_directory`
-- `file_not_found`
-- `file_unreadable`
-- `invalid_input_folder`
-- `folder_not_found`
-- `folder_unreadable`
-- `no_pdf_files_found`
-- `upload_persist_failed`
-- `empty_upload`
-- `pipeline_runtime_failure`
-- `internal_service_error`
+- `matched`
+- `review`
+- `no_match`
 
-## Approval semantics in API response
+## `POST /v1/map-batch`
 
-Rows are considered `approved_rows` only when:
+Request:
 
-1. `status == "matched"`
-2. no exception row exists for the same source row
-3. `decision_stage` is one of:
-   - `cache_match`
-   - `direct_match`
-   - `family_match`
+```json
+{
+  "rows": [
+    {"id": "row_1", "description": "MENS 3PK CREW SOCKS BLACK"},
+    {"id": "row_2", "description": "MENS 3PK ANKLE SOCKS WHITE"}
+  ]
+}
+```
 
-All other outcomes are included in `needs_approval_rows`.
+Response:
+
+```json
+[
+  {
+    "id": "row_1",
+    "input_description": "MENS 3PK CREW SOCKS BLACK",
+    "normalized_description": "MENS 3PK CREW BLACK",
+    "status": "review",
+    "best_match": {
+      "proxy_code": "PX-001234",
+      "proxy_description": "MENS 3PK CREW SOCKS WHITE",
+      "confidence": 0.83,
+      "decision_stage": "family_match"
+    },
+    "top_candidates": [
+      {"proxy_code": "PX-001234", "score": 0.83}
+    ],
+    "diagnostics": {}
+  }
+]
+```
+
+## Errors
+
+### Empty description
+
+`POST /v1/map` and `POST /v1/map-batch` return `400` when description is empty/whitespace.
+
+Example:
+
+```json
+{
+  "detail": {
+    "error_code": "invalid_description",
+    "message": "description must not be empty"
+  }
+}
+```
