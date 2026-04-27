@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from customer_scope import CUSTOMER_ID
 from db.oracle_connection import get_connection
 from models.proxy_models import ProxyItem
 from pipeline.parser import parse_description
@@ -16,6 +17,7 @@ logger = get_logger(__name__)
 
 _MASTER_TABLE = "SMPL.FR_PXITEM_MST"
 _DETAIL_TABLE = "SMPL.FR_PXITEM_DTL"
+_CUSTOMER_PROGRAM_TABLE = "SMPL.FR_CUSTPROG_MST"
 
 _JOIN_KEY_CANDIDATES = (
     ("TRANMST_PK", "TRANMST_PK"),
@@ -51,6 +53,7 @@ _DESCRIPTION_CANDIDATES = (
     "DESC_TXT",
 )
 _PROG_ID_CANDIDATES = ("PROG_ID", "PROGRAM_ID")
+_CUSTOMER_ID_CANDIDATES = ("CUST_ID", "CUSTOMER_ID", "CUSTID")
 _NDL_ID_CANDIDATES = ("NDL_ID",)
 _PRODCATG_ID_CANDIDATES = ("PRODCATG_ID", "PROD_CATG_ID", "PRODUCT_CATEGORY_ID")
 _PROXY_ITEMS_CACHE: tuple[ProxyItem, ...] | None = None
@@ -64,7 +67,10 @@ JOIN SMPL.FR_PXITEM_DTL d
     ON d.TRANMSTPK_FK = m.TRANMST_PK
 JOIN SMPL.VW_PLAN_DTL p
     ON p.TRANDTL_PK = d.TRANDTLPK_FK
+JOIN SMPL.FR_CUSTPROG_MST c
+    ON c.PROG_ID = m.PROG_ID
 WHERE m.PXITEM_CODE = :pxitem_code
+  AND c.CUST_ID = :cust_id
 """
 
 
@@ -108,18 +114,82 @@ def _describe_table(connection: Any, table_name: str) -> list[str]:
         cursor.close()
 
 
-def _fetch_rows(connection: Any, table_name: str, columns: list[str]) -> list[dict[str, Any]]:
+def _fetch_rows(
+    connection: Any,
+    table_name: str,
+    columns: list[str],
+    *,
+    where_clause: str | None = None,
+    bind_params: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     if not columns:
         return []
 
     select_list = ", ".join(columns)
+    query = f"SELECT {select_list} FROM {table_name}"
+    if where_clause:
+        query = f"{query} WHERE {where_clause}"
     cursor = connection.cursor()
     try:
-        cursor.execute(f"SELECT {select_list} FROM {table_name}")
+        if bind_params:
+            cursor.execute(query, bind_params)
+        else:
+            cursor.execute(query)
         column_names = [_normalize_column_name(item[0]) for item in cursor.description or []]
         return [dict(zip(column_names, row)) for row in cursor.fetchall()]
     finally:
         cursor.close()
+
+
+def _build_customer_scope_clause(
+    *,
+    columns: list[str],
+    prog_id_column: str | None,
+) -> str | None:
+    customer_id_column = _pick_column(columns, _CUSTOMER_ID_CANDIDATES)
+    if customer_id_column is not None:
+        return f"{customer_id_column} = :cust_id"
+
+    if prog_id_column is not None:
+        return (
+            "EXISTS ("
+            f"SELECT 1 FROM {_CUSTOMER_PROGRAM_TABLE} c "
+            f"WHERE c.PROG_ID = {prog_id_column} AND c.CUST_ID = :cust_id"
+            ")"
+        )
+
+    return None
+
+
+def _build_detail_customer_scope_clause(
+    *,
+    detail_columns: list[str],
+    detail_prog_id_column: str | None,
+    detail_join_key: str | None,
+    master_join_key: str | None,
+) -> str | None:
+    customer_id_column = _pick_column(detail_columns, _CUSTOMER_ID_CANDIDATES)
+    if customer_id_column is not None:
+        return f"{customer_id_column} = :cust_id"
+
+    if detail_prog_id_column is not None:
+        return (
+            "EXISTS ("
+            f"SELECT 1 FROM {_CUSTOMER_PROGRAM_TABLE} c "
+            f"WHERE c.PROG_ID = {detail_prog_id_column} AND c.CUST_ID = :cust_id"
+            ")"
+        )
+
+    if detail_join_key is not None and master_join_key is not None:
+        return (
+            "EXISTS ("
+            f"SELECT 1 FROM {_MASTER_TABLE} m "
+            f"JOIN {_CUSTOMER_PROGRAM_TABLE} c ON c.PROG_ID = m.PROG_ID "
+            f"WHERE c.CUST_ID = :cust_id AND m.{master_join_key} = {detail_join_key}"
+            ")"
+        )
+
+    return None
 
 
 def _resolve_join_keys(
@@ -222,7 +292,13 @@ def get_proxy_plan_attributes(pxitem_code: str) -> ProxyPlanAttributes:
     try:
         cursor = connection.cursor()
         try:
-            cursor.execute(_PROXY_PLAN_ATTRIBUTES_SQL, {"pxitem_code": normalized_pxitem_code})
+            cursor.execute(
+                _PROXY_PLAN_ATTRIBUTES_SQL,
+                {
+                    "pxitem_code": normalized_pxitem_code,
+                    "cust_id": CUSTOMER_ID,
+                },
+            )
             rows = cursor.fetchall()
         finally:
             cursor.close()
@@ -359,6 +435,19 @@ def load_proxy_items(force_refresh: bool = False) -> list[ProxyItem]:
         prog_id_column = _pick_column(master_columns, _PROG_ID_CANDIDATES)
         ndl_id_column = _pick_column(master_columns, _NDL_ID_CANDIDATES)
         prodcatg_id_column = _pick_column(master_columns, _PRODCATG_ID_CANDIDATES)
+        master_customer_scope_clause = _build_customer_scope_clause(
+            columns=master_columns,
+            prog_id_column=prog_id_column,
+        )
+        if master_customer_scope_clause is None:
+            logger.error(
+                "Unable to enforce customer filter CUST_ID=%s for %s; "
+                "neither customer-id nor program-id columns are available. "
+                "Returning no proxy items.",
+                CUSTOMER_ID,
+                _MASTER_TABLE,
+            )
+            return []
 
         master_rows = _fetch_rows(
             connection,
@@ -374,21 +463,44 @@ def load_proxy_items(force_refresh: bool = False) -> list[ProxyItem]:
                     prodcatg_id_column,
                 ]
             ),
+            where_clause=master_customer_scope_clause,
+            bind_params={"cust_id": CUSTOMER_ID},
         )
         if detail_join_key and description_column_detail:
-            try:
-                detail_rows = _fetch_rows(
-                    connection,
-                    _DETAIL_TABLE,
-                    _unique_columns([detail_join_key, description_column_detail]),
-                )
-            except Exception as exc:
+            detail_prog_id_column = _pick_column(detail_columns, _PROG_ID_CANDIDATES)
+            detail_customer_scope_clause = _build_detail_customer_scope_clause(
+                detail_columns=detail_columns,
+                detail_prog_id_column=detail_prog_id_column,
+                detail_join_key=detail_join_key,
+                master_join_key=master_join_key,
+            )
+            if detail_customer_scope_clause is None:
                 logger.warning(
-                    "Unable to fetch detail rows from %s. Continuing with master only. Details: %s",
+                    "Unable to enforce customer filter CUST_ID=%s for %s. "
+                    "Skipping detail-row fetch to avoid cross-customer reads.",
+                    CUSTOMER_ID,
                     _DETAIL_TABLE,
-                    exc,
                 )
                 detail_rows = []
+            else:
+                detail_select_columns = _unique_columns(
+                    [detail_join_key, description_column_detail, detail_prog_id_column]
+                )
+                try:
+                    detail_rows = _fetch_rows(
+                        connection,
+                        _DETAIL_TABLE,
+                        detail_select_columns,
+                        where_clause=detail_customer_scope_clause,
+                        bind_params={"cust_id": CUSTOMER_ID},
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Unable to fetch detail rows from %s. Continuing with master only. Details: %s",
+                        _DETAIL_TABLE,
+                        exc,
+                    )
+                    detail_rows = []
         else:
             detail_rows = []
     finally:

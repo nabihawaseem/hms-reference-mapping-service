@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from api_service.routes.v1 import router as v1_router
 from mapping_core.service import initialize_proxy_catalog
+from pipeline.mapping_cache import initialize_cache
 
 
 def _configure_logging() -> None:
@@ -33,6 +34,7 @@ app = FastAPI(
 
 @app.on_event("startup")
 def _initialize_service_state() -> None:
+    initialize_cache()
     initialize_proxy_catalog()
 
 

@@ -29,8 +29,9 @@ Required folders/files:
 - `pipeline/candidate_retriever.py`
 - `pipeline/mapping_cache.py`
 - `pipeline/proxy_loader.py`
+- `db/cache_repository.py`
 - `models/`, `db/`, `utils/`
-- `config/`, `data/`
+- `config/`
 - `requirements.txt`
 
 ## Health Check
@@ -56,5 +57,7 @@ curl -sS -X POST http://127.0.0.1:8000/v1/map \
 ## Notes
 
 - Service startup preloads proxy catalog once.
+- Service startup preloads mapping cache from PostgreSQL once.
 - If Oracle is unavailable, service still starts with empty proxy catalog.
+- If PostgreSQL is unavailable, service still starts with empty mapping cache.
 - No auth token is required for current endpoints.

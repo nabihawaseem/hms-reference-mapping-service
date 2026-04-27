@@ -14,10 +14,10 @@ This repository now contains only mapping-service runtime code:
   - `pipeline/candidate_retriever.py`
   - `pipeline/mapping_cache.py`
   - `pipeline/proxy_loader.py`
-- Shared models/config/data:
+- Shared models/config/db:
   - `models/`
   - `config/*.json`
-  - `data/mapped_data.json`
+  - `db/cache_repository.py`
   - `db/oracle_connection.py`
 
 Removed from scope:
@@ -142,5 +142,6 @@ Request flow:
 1. API receives `/v1/map` or `/v1/map-batch`.
 2. `mapping_core.service` normalizes input via `pipeline.parser.parse_description`.
 3. Proxy catalog is loaded once and cached in memory.
-4. `pipeline.matcher.match_rows` runs deterministic matching (cache -> exact -> direct -> family).
-5. API returns status, best match, top-3 candidates, and diagnostics.
+4. Mapping cache is loaded from PostgreSQL once at startup and reused in memory.
+5. `pipeline.matcher.match_rows` runs deterministic matching (direct -> cache override -> family).
+6. API returns status, best match, top-3 candidates, and diagnostics.

@@ -846,7 +846,7 @@ def match_rows(
     mapping_cache = load_mapping_cache()
     cache_keys = tuple(mapping_cache.lookup_by_description.keys())
     logger.info(
-        "Cache diagnostics: loaded mapped data file '%s' with %d mappings.",
+        "Cache diagnostics: loaded cache source '%s' with %d mappings.",
         mapping_cache.loaded_path,
         mapping_cache.mapping_count,
     )
@@ -886,6 +886,36 @@ def match_rows(
     for row_index, source_row in enumerate(source_records):
         raw_description = source_row.raw_description
         source_has_segment_abbreviation = _source_has_boys_girls_abbreviation(raw_description)
+
+        # Step 1: attempt direct scoring path first (pre-check only).
+        direct_proxies = cluster_filter(source_row, proxy_records)
+        direct_candidates = _score_proxies(source_row, direct_proxies)
+        should_auto_select_direct, direct_decision_debug = _evaluate_high_score_autoselect(
+            direct_candidates,
+            threshold=direct_accept_threshold,
+        )
+        should_gap_select_direct, direct_gap_debug = _evaluate_gap_autoselect(
+            direct_candidates,
+            min_score=gap_autoselect_min_score,
+            min_gap=gap_autoselect_min_gap,
+        )
+        should_single_select_direct, direct_single_debug = _evaluate_single_candidate_autoselect(
+            direct_candidates,
+            min_score=single_candidate_min_score,
+        )
+        direct_decision_debug = {
+            **direct_decision_debug,
+            **direct_gap_debug,
+            **direct_single_debug,
+        }
+        direct_auto_selected = (
+            should_auto_select_direct
+            or should_gap_select_direct
+            or should_single_select_direct
+        )
+        direct_top_candidate = direct_candidates[0] if direct_candidates else None
+
+        # Step 2: attempt cache lookup.
         normalized_cache_key = normalize_cache_description(raw_description)
         cached_mapping = lookup_cached_mapping(mapping_cache, raw_description)
         cache_hit = cached_mapping is not None
@@ -896,18 +926,32 @@ def match_rows(
             "cache_hit": cache_hit,
             "cache_loaded_path": mapping_cache.loaded_path,
             "source_has_segment_abbreviation": source_has_segment_abbreviation,
+            "direct_precheck_auto_selected": direct_auto_selected,
+            "direct_precheck_top_score": (
+                direct_top_candidate.score if direct_top_candidate is not None else None
+            ),
+            "direct_precheck_top_proxy_id": (
+                direct_top_candidate.proxy_id if direct_top_candidate is not None else None
+            ),
         }
         if row_index < _CACHE_DEBUG_SAMPLE_LIMIT:
             logger.info(
                 "Cache diagnostics row %s: raw='%s' | normalized='%s' | "
-                "lookup_attempted=True | key_exists=%s | closest_keys=%s",
+                "lookup_attempted=True | key_exists=%s | closest_keys=%s | "
+                "direct_precheck_auto_selected=%s | direct_precheck_top_score=%s",
                 source_row.row_id,
                 raw_description,
                 normalized_cache_key,
                 cache_hit,
                 closest_keys,
+                direct_auto_selected,
+                (direct_top_candidate.score if direct_top_candidate is not None else None),
             )
 
+        # Step 3 decision logic:
+        #  - cache overrides direct (business-approved authority)
+        #  - else direct auto-select
+        #  - else family/review fallback
         if cached_mapping is not None:
             selected_proxy = find_proxy_item_by_code(
                 cached_mapping.proxy_code,
@@ -945,15 +989,17 @@ def match_rows(
                 top_candidates=[cached_candidate],
                 debug_fields={
                     **row_cache_debug_fields,
+                    **direct_decision_debug,
                     **_decision_diagnostics(
                         [cached_candidate],
                         auto_selected_by_high_score_rule=False,
                         review_reason="existing_rule",
                     ),
-                    "cache_source": "mapped_data.json",
+                    "cache_source": "public.primark_proxy",
                     "matched_pdf_description": cached_mapping.pdf_description,
                     "matched_hms_description": cached_mapping.hms_description,
                     "proxy_code": cached_mapping.proxy_code,
+                    "cache_override_applied": True,
                 },
             )
             results.append(
@@ -965,56 +1011,7 @@ def match_rows(
             )
             continue
 
-        exact_proxies = exact_match(source_row, proxy_records)
-        if exact_proxies:
-            exact_candidates = _build_exact_match_candidates(source_row, exact_proxies)
-            stage_result = _build_stage_result(
-                source_row,
-                status="matched",
-                decision_stage="exact_match",
-                selected_proxy=exact_candidates[0].proxy_id,
-                confidence=1.0,
-                reason="exact_match",
-                top_candidates=exact_candidates,
-                debug_fields={
-                    **row_cache_debug_fields,
-                    **_decision_diagnostics(
-                        exact_candidates,
-                        auto_selected_by_high_score_rule=False,
-                        review_reason="existing_rule",
-                    ),
-                },
-            )
-            results.append(
-                _apply_proxy_plan_enrichment(
-                    stage_result,
-                    proxy_lookup=proxy_lookup,
-                    enrichment_cache=enrichment_cache,
-                )
-            )
-            continue
-
-        direct_proxies = cluster_filter(source_row, proxy_records)
-        direct_candidates = _score_proxies(source_row, direct_proxies)
-        should_auto_select_direct, direct_decision_debug = _evaluate_high_score_autoselect(
-            direct_candidates,
-            threshold=direct_accept_threshold,
-        )
-        should_gap_select_direct, direct_gap_debug = _evaluate_gap_autoselect(
-            direct_candidates,
-            min_score=gap_autoselect_min_score,
-            min_gap=gap_autoselect_min_gap,
-        )
-        should_single_select_direct, direct_single_debug = _evaluate_single_candidate_autoselect(
-            direct_candidates,
-            min_score=single_candidate_min_score,
-        )
-        direct_decision_debug = {
-            **direct_decision_debug,
-            **direct_gap_debug,
-            **direct_single_debug,
-        }
-        if should_auto_select_direct or should_gap_select_direct or should_single_select_direct:
+        if direct_auto_selected:
             resolved_reason = (
                 "direct_match"
                 if should_auto_select_direct
@@ -1050,13 +1047,14 @@ def match_rows(
             stage_result = _build_stage_result(
                 source_row,
                 status="review",
-                decision_stage="review_after_family",
+                decision_stage="review",
                 selected_proxy=None,
                 confidence=0.0,
                 reason="review_after_family",
                 top_candidates=[],
                 debug_fields={
                     **row_cache_debug_fields,
+                    **direct_decision_debug,
                     **_decision_diagnostics(
                         [],
                         auto_selected_by_high_score_rule=False,
@@ -1130,13 +1128,14 @@ def match_rows(
         stage_result = _build_stage_result(
             source_row,
             status="review",
-            decision_stage="review_after_family",
+            decision_stage="review",
             selected_proxy=top_family_candidate.proxy_id,
             confidence=top_family_candidate.score,
             reason="review_after_family",
             top_candidates=family_candidates,
             debug_fields={
                 **row_cache_debug_fields,
+                **direct_decision_debug,
                 **family_decision_debug,
             },
         )

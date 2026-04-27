@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-import json
-import re
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
-_CACHE_PATH = Path(__file__).resolve().parents[1] / "data" / "mapped_data.json"
-_TOP_LEVEL_KEYS = {"customer_id", "customer_name", "generated_from", "mappings"}
-_MAPPING_KEYS = {"pdf_description", "hms_description", "proxy_code"}
+from customer_scope import CUSTOMER_ID
+from db.cache_repository import fetch_all_cached_mappings
+from pipeline.parser import _normalize_text
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+_CACHE_SOURCE = "postgresql://public.primark_proxy"
+_MAPPING_KEYS = ("pdf_description", "hms_description", "proxy_code")
 _APOSTROPHE_TRANSLATION = str.maketrans(
     {
         "\u2018": "'",
@@ -18,10 +21,12 @@ _APOSTROPHE_TRANSLATION = str.maketrans(
         "\u00b4": "'",
     }
 )
+_CACHE_LOCK = Lock()
+_MAPPING_CACHE: "MappedDataCache | None" = None
 
 
 class MappingCacheValidationError(ValueError):
-    """Raised when mapped_data.json is missing, unreadable, or malformed."""
+    """Raised when cached mapping records are malformed."""
 
 
 @dataclass(frozen=True)
@@ -43,57 +48,12 @@ class CachedMappingEntry:
 
 
 def normalize_cache_description(value: str) -> str:
-    normalized = value.translate(_APOSTROPHE_TRANSLATION)
-    normalized = normalized.strip().upper()
-    normalized = re.sub(r"\s+", " ", normalized)
-    return normalized
+    translated = str(value).translate(_APOSTROPHE_TRANSLATION)
+    return _normalize_text(translated)
 
 
-def _read_cache_json(cache_path: Path) -> Any:
-    try:
-        with cache_path.open("r", encoding="utf-8") as file_handle:
-            return json.load(file_handle)
-    except FileNotFoundError as exc:
-        raise MappingCacheValidationError(
-            f"Mapped-data cache file is missing: {cache_path}"
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise MappingCacheValidationError(
-            "Mapped-data cache contains invalid JSON "
-            f"({cache_path}:{exc.lineno}:{exc.colno}): {exc.msg}"
-        ) from exc
-    except OSError as exc:
-        raise MappingCacheValidationError(
-            f"Mapped-data cache file is unreadable: {cache_path}. Details: {exc}"
-        ) from exc
-
-
-def _validate_top_level_fields(payload: dict[str, Any], issues: list[str]) -> None:
-    customer_id = payload.get("customer_id")
-    if customer_id is None:
-        issues.append("top-level key 'customer_id' is null")
-    elif isinstance(customer_id, str) and not customer_id.strip():
-        issues.append("top-level key 'customer_id' is empty after trim")
-
-    customer_name = payload.get("customer_name")
-    if customer_name is None:
-        issues.append("top-level key 'customer_name' is null")
-    elif not isinstance(customer_name, str):
-        issues.append("top-level key 'customer_name' must be a string")
-    elif not customer_name.strip():
-        issues.append("top-level key 'customer_name' is empty after trim")
-
-    generated_from = payload.get("generated_from")
-    if generated_from is None:
-        issues.append("top-level key 'generated_from' is null")
-    elif not isinstance(generated_from, str):
-        issues.append("top-level key 'generated_from' must be a string")
-    elif not generated_from.strip():
-        issues.append("top-level key 'generated_from' is empty after trim")
-
-
-def _validate_and_build_lookup(
-    mappings: list[Any],
+def _build_lookup(
+    mappings: list[dict[str, Any]],
     issues: list[str],
 ) -> tuple[dict[str, CachedMappingEntry], bool]:
     lookup_by_description: dict[str, CachedMappingEntry] = {}
@@ -102,38 +62,26 @@ def _validate_and_build_lookup(
 
     for index, mapping in enumerate(mappings):
         if not isinstance(mapping, dict):
-            issues.append(f"mappings[{index}] must be an object")
+            issues.append(f"rows[{index}] must be an object")
             continue
 
-        mapping_keys = set(mapping.keys())
-        missing_mapping_keys = sorted(_MAPPING_KEYS - mapping_keys)
-        unexpected_mapping_keys = sorted(mapping_keys - _MAPPING_KEYS)
-        if missing_mapping_keys:
-            issues.append(
-                f"mappings[{index}] missing required keys: {missing_mapping_keys}"
-            )
-        if unexpected_mapping_keys:
-            issues.append(
-                f"mappings[{index}] has unexpected keys "
-                f"(entry must be exact): {unexpected_mapping_keys}"
-            )
-
         trimmed_values: dict[str, str] = {}
-        for field_name in ("pdf_description", "hms_description", "proxy_code"):
+        for field_name in _MAPPING_KEYS:
             if field_name not in mapping:
+                issues.append(f"rows[{index}] missing required key: '{field_name}'")
                 continue
 
-            field_value = mapping[field_name]
+            field_value = mapping.get(field_name)
             if field_value is None:
-                issues.append(f"mappings[{index}].{field_name} is null")
+                issues.append(f"rows[{index}].{field_name} is null")
                 continue
             if not isinstance(field_value, str):
-                issues.append(f"mappings[{index}].{field_name} must be a string")
+                issues.append(f"rows[{index}].{field_name} must be a string")
                 continue
 
             trimmed_value = field_value.strip()
             if not trimmed_value:
-                issues.append(f"mappings[{index}].{field_name} is empty after trim")
+                issues.append(f"rows[{index}].{field_name} is empty after trim")
                 continue
 
             trimmed_values[field_name] = trimmed_value
@@ -150,7 +98,7 @@ def _validate_and_build_lookup(
             first_index = first_seen_index_by_description[normalized_description]
             issues.append(
                 "duplicate pdf_description after normalization at "
-                f"mappings[{first_index}] and mappings[{index}]: '{normalized_description}'"
+                f"rows[{first_index}] and rows[{index}]: '{normalized_description}'"
             )
             continue
 
@@ -164,71 +112,97 @@ def _validate_and_build_lookup(
     return lookup_by_description, duplicates_exist
 
 
-def _validate_cache_payload(payload: Any, cache_path: Path) -> MappedDataCache:
+def _empty_cache(*, generated_from: str, loaded_path: str) -> MappedDataCache:
+    return MappedDataCache(
+        customer_id=CUSTOMER_ID,
+        customer_name="PRIMARK",
+        generated_from=generated_from,
+        mapping_count=0,
+        duplicates_exist=False,
+        loaded_path=loaded_path,
+        lookup_by_description={},
+    )
+
+
+def _build_cache_from_rows(
+    mappings: list[dict[str, Any]],
+    *,
+    loaded_path: str,
+) -> MappedDataCache:
     issues: list[str] = []
-    if not isinstance(payload, dict):
-        issues.append("top-level JSON value must be an object")
-    else:
-        top_level_keys = set(payload.keys())
-        missing_top_level_keys = sorted(_TOP_LEVEL_KEYS - top_level_keys)
-        unexpected_top_level_keys = sorted(top_level_keys - _TOP_LEVEL_KEYS)
-        if missing_top_level_keys:
-            issues.append(f"missing top-level keys: {missing_top_level_keys}")
-        if unexpected_top_level_keys:
-            issues.append(
-                "unexpected top-level keys (structure must be exact): "
-                f"{unexpected_top_level_keys}"
-            )
-
-        _validate_top_level_fields(payload, issues)
-
-    if not isinstance(payload, dict):
-        mappings: list[Any] = []
-    else:
-        mappings = payload.get("mappings", [])
-        if payload.get("mappings") is None:
-            issues.append("top-level key 'mappings' is null")
-            mappings = []
-        elif not isinstance(payload.get("mappings"), list):
-            issues.append("top-level key 'mappings' must be a list")
-            mappings = []
-
-    lookup_by_description, duplicates_exist = _validate_and_build_lookup(mappings, issues)
+    lookup_by_description, duplicates_exist = _build_lookup(mappings, issues)
     if issues:
         issue_lines = "\n".join(f"- {issue}" for issue in issues)
         raise MappingCacheValidationError(
-            f"Mapped-data cache validation failed ({cache_path}):\n{issue_lines}"
+            f"Mapped-data cache validation failed ({loaded_path}):\n{issue_lines}"
         )
 
     return MappedDataCache(
-        customer_id=payload["customer_id"],
-        customer_name=payload["customer_name"].strip(),
-        generated_from=payload["generated_from"].strip(),
+        customer_id=CUSTOMER_ID,
+        customer_name="PRIMARK",
+        generated_from="public.primark_proxy",
         mapping_count=len(mappings),
         duplicates_exist=duplicates_exist,
-        loaded_path=str(cache_path.resolve()),
+        loaded_path=loaded_path,
         lookup_by_description=lookup_by_description,
     )
 
 
-@lru_cache(maxsize=1)
+def initialize_cache(cache_path: str | Path | None = None) -> MappedDataCache:
+    """Initialize global mapping cache from PostgreSQL."""
+    global _MAPPING_CACHE
+
+    if cache_path is not None:
+        logger.warning(
+            "initialize_cache(cache_path=...) is ignored for PostgreSQL-backed cache."
+        )
+
+    loaded_path = _CACHE_SOURCE
+    with _CACHE_LOCK:
+        try:
+            fetched_mappings = fetch_all_cached_mappings()
+            _MAPPING_CACHE = _build_cache_from_rows(
+                fetched_mappings,
+                loaded_path=loaded_path,
+            )
+            logger.info(
+                "Cache initialized from '%s' with %d mappings.",
+                loaded_path,
+                _MAPPING_CACHE.mapping_count,
+            )
+        except Exception as exc:
+            logger.error(
+                "Cache initialization failed from '%s'; continuing with empty cache. "
+                "Details: %s",
+                loaded_path,
+                exc,
+            )
+            _MAPPING_CACHE = _empty_cache(
+                generated_from="public.primark_proxy_error_fallback",
+                loaded_path=loaded_path,
+            )
+
+        return _MAPPING_CACHE
+
+
+def refresh_cache() -> MappedDataCache:
+    """Refresh global mapping cache from PostgreSQL."""
+    return initialize_cache()
+
+
 def load_mapping_cache(cache_path: str | Path | None = None) -> MappedDataCache:
-    resolved_path = (Path(cache_path) if cache_path is not None else _CACHE_PATH).resolve()
-    payload = _read_cache_json(resolved_path)
-    validated_cache = _validate_cache_payload(payload, resolved_path)
-    return MappedDataCache(
-        customer_id=validated_cache.customer_id,
-        customer_name=validated_cache.customer_name,
-        generated_from=validated_cache.generated_from,
-        mapping_count=validated_cache.mapping_count,
-        duplicates_exist=validated_cache.duplicates_exist,
-        loaded_path=str(resolved_path),
-        lookup_by_description=validated_cache.lookup_by_description,
-    )
+    global _MAPPING_CACHE
+
+    if _MAPPING_CACHE is not None:
+        return _MAPPING_CACHE
+
+    return initialize_cache(cache_path=cache_path)
 
 
 def clear_mapping_cache() -> None:
-    load_mapping_cache.cache_clear()
+    global _MAPPING_CACHE
+    with _CACHE_LOCK:
+        _MAPPING_CACHE = None
 
 
 def lookup_cached_mapping(

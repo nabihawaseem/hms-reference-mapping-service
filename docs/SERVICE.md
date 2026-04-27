@@ -35,6 +35,15 @@ Behavior:
 - reused for all requests
 - DB failures fall back to empty catalog while service still starts
 
+## Mapping Cache
+
+`pipeline.mapping_cache` maintains process-global cache state loaded from PostgreSQL:
+
+- source table: `public.primark_proxy`
+- initialized at startup from `api_service.main`
+- reused for all requests (no DB calls in request path)
+- cache load failures fall back to empty cache while service still starts
+
 ## Diagnostics
 
 `diagnostics` contains:

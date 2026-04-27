@@ -31,6 +31,18 @@ Optional thick mode:
 
 If Oracle is unavailable, proxy catalog initialization falls back to an empty list.
 
+### PostgreSQL Cache Connectivity (`db/cache_repository.py`)
+
+Required:
+
+- `POSTGRES_HOST`
+- `POSTGRES_PORT`
+- `POSTGRES_DB`
+- `POSTGRES_USER`
+- `POSTGRES_PASSWORD`
+
+If PostgreSQL cache loading fails, mapping cache initialization falls back to an empty cache.
+
 ## JSON Config Files
 
 - `config/normalization_rules.json` used by parser normalization.
@@ -39,8 +51,10 @@ If Oracle is unavailable, proxy catalog initialization falls back to an empty li
 
 ## Mapping Cache
 
-- `data/mapped_data.json` loaded and validated by `pipeline.mapping_cache`.
-- Used in the matcher cache-match stage.
+- Source table: `public.primark_proxy`
+- Loaded by `pipeline.mapping_cache` through `db/cache_repository.py`
+- Loaded once at startup and stored in process memory for O(1) lookup
+- Used in the matcher cache-match stage
 
 ## Runtime File Dependencies
 
@@ -53,6 +67,7 @@ Required:
 - `pipeline/candidate_retriever.py`
 - `pipeline/mapping_cache.py`
 - `pipeline/proxy_loader.py`
+- `db/cache_repository.py`
 - `models/`, `db/`, `utils/`
-- `config/`, `data/`
+- `config/`
 - `requirements.txt`
