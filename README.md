@@ -114,7 +114,7 @@ Each mapping response includes:
 
 - `status` from matcher output (not recomputed)
 - `best_match`
-- `top_candidates` (top 3 ranked candidates)
+- `top_candidates` (top 3 ranked candidates with `proxy_id`, `proxy_code`, `proxy_description`, and `score`)
 - `diagnostics`:
   - `parser` extracted structured attributes
   - `matching` decision/debug metadata

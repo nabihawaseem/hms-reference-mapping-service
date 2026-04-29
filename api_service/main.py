@@ -5,7 +5,7 @@ import logging
 from fastapi import FastAPI
 
 from api_service.routes.v1 import router as v1_router
-from mapping_core.service import initialize_proxy_catalog
+from mapping_core.service import get_proxy_catalog_state, initialize_proxy_catalog
 from pipeline.mapping_cache import initialize_cache
 
 
@@ -36,6 +36,10 @@ app = FastAPI(
 def _initialize_service_state() -> None:
     initialize_cache()
     initialize_proxy_catalog()
+    logging.getLogger("api_service").info(
+        "Proxy catalog startup state: %s",
+        get_proxy_catalog_state(),
+    )
 
 
 app.include_router(v1_router)

@@ -45,6 +45,64 @@ def _build_dsn(oracledb_module: Any) -> str | None:
     return None
 
 
+def get_connection_diagnostics() -> dict[str, Any]:
+    """Return sanitized Oracle configuration diagnostics for logging/debugging."""
+    load_dotenv(dotenv_path=_DOTENV_PATH)
+
+    client_lib_dir = _clean_env(os.getenv("ORACLE_CLIENT_LIB_DIR"))
+    thick_mode_requested = _is_truthy(os.getenv("PYTHON_ORACLEDB_USE_THICK"))
+    diagnostics: dict[str, Any] = {
+        "dotenv_path": str(_DOTENV_PATH),
+        "dotenv_exists": _DOTENV_PATH.exists(),
+        "driver_module": "oracledb",
+        "driver_available": False,
+        "thick_mode_requested": thick_mode_requested,
+        "thick_mode_initialized": _THICK_MODE_INITIALIZED,
+        "client_lib_dir": client_lib_dir,
+        "client_lib_dir_exists": bool(client_lib_dir and Path(client_lib_dir).exists()),
+        "user_configured": bool(_clean_env(os.getenv("ORACLE_USER"))),
+        "password_configured": bool(_clean_env(os.getenv("ORACLE_PASSWORD"))),
+        "dsn_configured": False,
+        "dsn_source": None,
+        "missing_settings": [],
+        "availability": "unknown",
+    }
+
+    try:
+        import oracledb
+    except ModuleNotFoundError:
+        diagnostics["missing_settings"] = ["oracledb"]
+        diagnostics["availability"] = "driver_missing"
+        return diagnostics
+
+    diagnostics["driver_available"] = True
+
+    if _clean_env(os.getenv("ORACLE_DSN")):
+        diagnostics["dsn_source"] = "ORACLE_DSN"
+    elif _clean_env(os.getenv("ORACLE_HOST")) and _clean_env(os.getenv("ORACLE_SERVICE")):
+        diagnostics["dsn_source"] = "ORACLE_HOST+ORACLE_SERVICE"
+    elif _clean_env(os.getenv("ORACLE_HOST")) and _clean_env(os.getenv("ORACLE_SID")):
+        diagnostics["dsn_source"] = "ORACLE_HOST+ORACLE_SID"
+
+    diagnostics["dsn_configured"] = bool(_build_dsn(oracledb))
+
+    missing_settings: list[str] = []
+    if not diagnostics["user_configured"]:
+        missing_settings.append("ORACLE_USER")
+    if not diagnostics["password_configured"]:
+        missing_settings.append("ORACLE_PASSWORD")
+    if not diagnostics["dsn_configured"]:
+        missing_settings.append(
+            "ORACLE_DSN or ORACLE_HOST with ORACLE_SERVICE/ORACLE_SID"
+        )
+    if thick_mode_requested and not client_lib_dir:
+        missing_settings.append("ORACLE_CLIENT_LIB_DIR")
+
+    diagnostics["missing_settings"] = missing_settings
+    diagnostics["availability"] = "ready" if not missing_settings else "incomplete_settings"
+    return diagnostics
+
+
 def _initialize_thick_mode(oracledb_module: Any) -> None:
     global _THICK_MODE_INITIALIZED
 
@@ -77,10 +135,16 @@ def get_connection() -> Any | None:
     # Load project-level .env deterministically (independent of process CWD).
     load_dotenv(dotenv_path=_DOTENV_PATH)
 
+    diagnostics = get_connection_diagnostics()
     try:
         import oracledb
     except ModuleNotFoundError:
-        logger.warning("oracledb is not installed; Oracle connection is unavailable.")
+        logger.warning(
+            "Oracle connection unavailable: Python package '%s' is not installed. "
+            "dotenv_path=%s",
+            diagnostics["driver_module"],
+            diagnostics["dotenv_path"],
+        )
         return None
 
     _initialize_thick_mode(oracledb)
@@ -91,8 +155,9 @@ def get_connection() -> Any | None:
 
     if not all((user, password, dsn)):
         logger.warning(
-            "Oracle connection settings are incomplete. Expected ORACLE_USER, "
-            "ORACLE_PASSWORD, and either ORACLE_DSN or ORACLE_HOST with ORACLE_SERVICE/ORACLE_SID."
+            "Oracle connection settings are incomplete from %s. Missing: %s",
+            diagnostics["dotenv_path"],
+            diagnostics["missing_settings"],
         )
         return None
 

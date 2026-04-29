@@ -8,7 +8,7 @@ from models.proxy_models import ProxyItem
 from models.source_models import ParsedSourceRow
 from pipeline.matcher import match_rows
 from pipeline.parser import parse_description
-from pipeline.proxy_loader import load_proxy_items
+from pipeline.proxy_loader import get_proxy_catalog_load_info, load_proxy_items
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -17,6 +17,7 @@ _PROXY_CATALOG: list[ProxyItem] = []
 _PROXY_LOOKUP_BY_ID: dict[int, ProxyItem] = {}
 _PROXY_CATALOG_INITIALIZED = False
 _PROXY_CATALOG_INIT_COUNT = 0
+_PROXY_CATALOG_INIT_ATTEMPT_COUNT = 0
 _PROXY_CATALOG_LOCK = Lock()
 
 
@@ -25,29 +26,56 @@ class MappingInputError(ValueError):
 
 
 def initialize_proxy_catalog(*, force_refresh: bool = False) -> None:
-    """Load proxy catalog once into process memory; degrade to empty on failures."""
+    """Load proxy catalog into process memory; retry when previous attempts failed."""
     global _PROXY_CATALOG, _PROXY_LOOKUP_BY_ID, _PROXY_CATALOG_INITIALIZED
-    global _PROXY_CATALOG_INIT_COUNT
+    global _PROXY_CATALOG_INIT_COUNT, _PROXY_CATALOG_INIT_ATTEMPT_COUNT
 
     with _PROXY_CATALOG_LOCK:
         if _PROXY_CATALOG_INITIALIZED and not force_refresh:
             return
 
+        _PROXY_CATALOG_INIT_ATTEMPT_COUNT += 1
         loaded_proxies: list[ProxyItem]
+        load_succeeded = False
         try:
             loaded_proxies = list(load_proxy_items(force_refresh=force_refresh))
         except Exception as exc:
+            loader_state = get_proxy_catalog_load_info()
             logger.warning(
-                "Proxy catalog load failed; continuing with empty catalog. Details: %s",
+                "Proxy catalog load failed; continuing with empty catalog. "
+                "source='%s' status=%s details=%s",
+                loader_state.get("source"),
+                loader_state.get("status"),
                 exc,
             )
             loaded_proxies = []
+        else:
+            loader_state = get_proxy_catalog_load_info()
+            load_succeeded = bool(loader_state.get("load_succeeded"))
 
         _PROXY_CATALOG = loaded_proxies
         _PROXY_LOOKUP_BY_ID = {proxy_item.proxy_id: proxy_item for proxy_item in loaded_proxies}
-        _PROXY_CATALOG_INITIALIZED = True
-        _PROXY_CATALOG_INIT_COUNT += 1
-        logger.info("Proxy catalog initialized with %d items.", len(_PROXY_CATALOG))
+        _PROXY_CATALOG_INITIALIZED = load_succeeded
+        if load_succeeded:
+            _PROXY_CATALOG_INIT_COUNT += 1
+            logger.info(
+                "Proxy catalog initialized from '%s' with %d items. "
+                "attempt_count=%d init_count=%d",
+                loader_state.get("source"),
+                len(_PROXY_CATALOG),
+                _PROXY_CATALOG_INIT_ATTEMPT_COUNT,
+                _PROXY_CATALOG_INIT_COUNT,
+            )
+        else:
+            logger.warning(
+                "Proxy catalog initialization did not succeed. source='%s' status=%s "
+                "catalog_size=%d attempt_count=%d last_error=%s",
+                loader_state.get("source"),
+                loader_state.get("status"),
+                len(_PROXY_CATALOG),
+                _PROXY_CATALOG_INIT_ATTEMPT_COUNT,
+                loader_state.get("last_error"),
+            )
 
 
 def _ensure_proxy_catalog_initialized() -> None:
@@ -98,10 +126,38 @@ def _candidate_proxy_code(candidate_proxy_id: int) -> str:
     return proxy_item.proxy_code
 
 
+def _candidate_proxy_description(candidate_proxy_id: int) -> str | None:
+    proxy_item = _PROXY_LOOKUP_BY_ID.get(candidate_proxy_id)
+    if proxy_item is None:
+        return None
+    return proxy_item.description
+
+
+def get_proxy_catalog_state() -> dict[str, Any]:
+    loader_state = get_proxy_catalog_load_info()
+    return {
+        "initialized": _PROXY_CATALOG_INITIALIZED,
+        "init_count": _PROXY_CATALOG_INIT_COUNT,
+        "init_attempt_count": _PROXY_CATALOG_INIT_ATTEMPT_COUNT,
+        "initialized_exactly_once": _PROXY_CATALOG_INITIALIZED and _PROXY_CATALOG_INIT_COUNT == 1,
+        "catalog_size": len(_PROXY_CATALOG),
+        "catalog_source": loader_state.get("source"),
+        "load_status": loader_state.get("status"),
+        "load_succeeded": loader_state.get("load_succeeded"),
+        "last_loaded_at": loader_state.get("last_loaded_at"),
+        "master_row_count": loader_state.get("master_row_count"),
+        "detail_row_count": loader_state.get("detail_row_count"),
+        "used_process_cache": loader_state.get("used_process_cache"),
+        "last_error": loader_state.get("last_error"),
+    }
+
+
 def _build_top_candidates(match_result: MatchResult) -> list[dict[str, Any]]:
     return [
         {
+            "proxy_id": candidate.proxy_id,
             "proxy_code": _candidate_proxy_code(candidate.proxy_id),
+            "proxy_description": _candidate_proxy_description(candidate.proxy_id),
             "score": float(candidate.score),
         }
         for candidate in match_result.top_candidates[:3]
@@ -164,10 +220,7 @@ def _build_diagnostics(
         "retrieval_keys": list(parsed_description["retrieval_keys"]),
     }
     proxy_cache_diagnostics = {
-        "initialized": _PROXY_CATALOG_INITIALIZED,
-        "init_count": _PROXY_CATALOG_INIT_COUNT,
-        "initialized_exactly_once": _PROXY_CATALOG_INIT_COUNT == 1,
-        "catalog_size": len(_PROXY_CATALOG),
+        **get_proxy_catalog_state(),
     }
 
     if match_result is None:
@@ -213,6 +266,11 @@ def map_single_description(description: str) -> dict[str, Any]:
 
     match_results = match_rows([source_row], _PROXY_CATALOG)
     if not match_results:
+        logger.warning(
+            "Matcher produced no results for normalized_description='%s'. proxy_cache=%s",
+            normalized_description,
+            get_proxy_catalog_state(),
+        )
         return {
             "input_description": cleaned_description,
             "normalized_description": normalized_description,
@@ -233,6 +291,17 @@ def map_single_description(description: str) -> dict[str, Any]:
     match_result = match_results[0]
     top_candidates = _build_top_candidates(match_result)
     best_match = _build_best_match(match_result)
+    review_reason = match_result.debug_fields.get("review_reason")
+    if match_result.status == "review" and review_reason == "no_candidates":
+        logger.warning(
+            "Row '%s' ended with review/no_candidates. normalized_description='%s' "
+            "retrieval_path=%s retrieval_level=%s proxy_cache=%s",
+            source_row.row_id,
+            normalized_description,
+            match_result.debug_fields.get("candidate_retrieval_path"),
+            match_result.debug_fields.get("candidate_retrieval_level"),
+            get_proxy_catalog_state(),
+        )
 
     return {
         "input_description": cleaned_description,

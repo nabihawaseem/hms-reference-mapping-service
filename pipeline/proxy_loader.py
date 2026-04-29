@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 from decimal import Decimal
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from customer_scope import CUSTOMER_ID
-from db.oracle_connection import get_connection
+from db.oracle_connection import get_connection, get_connection_diagnostics
 from models.proxy_models import ProxyItem
 from pipeline.parser import parse_description
 from utils.decorators import log_step, time_execution
@@ -57,6 +58,21 @@ _CUSTOMER_ID_CANDIDATES = ("CUST_ID", "CUSTOMER_ID", "CUSTID")
 _NDL_ID_CANDIDATES = ("NDL_ID",)
 _PRODCATG_ID_CANDIDATES = ("PRODCATG_ID", "PROD_CATG_ID", "PRODUCT_CATEGORY_ID")
 _PROXY_ITEMS_CACHE: tuple[ProxyItem, ...] | None = None
+_PROXY_CATALOG_SOURCE = (
+    f"oracle://{_MASTER_TABLE}+{_DETAIL_TABLE}?customer_id={CUSTOMER_ID}"
+)
+_PROXY_ITEMS_LAST_LOAD_INFO: dict[str, Any] = {
+    "status": "not_loaded",
+    "load_succeeded": False,
+    "source": _PROXY_CATALOG_SOURCE,
+    "catalog_size": 0,
+    "master_row_count": 0,
+    "detail_row_count": 0,
+    "used_process_cache": False,
+    "force_refresh": False,
+    "last_error": None,
+    "last_loaded_at": None,
+}
 _PROXY_PLAN_ATTRIBUTES_SQL = """
 SELECT DISTINCT
     p.GEN_ID,
@@ -82,6 +98,55 @@ class ProxyPlanAttributes(BaseModel):
     ndl_ids: list[int] = Field(default_factory=list)
     prodcatg_ids: list[int] = Field(default_factory=list)
     enrichment_status: str = "not_found"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _update_last_load_info(
+    *,
+    status: str,
+    load_succeeded: bool,
+    catalog_size: int,
+    master_row_count: int = 0,
+    detail_row_count: int = 0,
+    used_process_cache: bool,
+    force_refresh: bool,
+    last_error: str | None = None,
+) -> None:
+    global _PROXY_ITEMS_LAST_LOAD_INFO
+    _PROXY_ITEMS_LAST_LOAD_INFO = {
+        "status": status,
+        "load_succeeded": load_succeeded,
+        "source": _PROXY_CATALOG_SOURCE,
+        "catalog_size": catalog_size,
+        "master_row_count": master_row_count,
+        "detail_row_count": detail_row_count,
+        "used_process_cache": used_process_cache,
+        "force_refresh": force_refresh,
+        "last_error": last_error,
+        "last_loaded_at": _utc_now_iso(),
+    }
+
+
+def get_proxy_catalog_load_info() -> dict[str, Any]:
+    return dict(_PROXY_ITEMS_LAST_LOAD_INFO)
+
+
+def _summarize_connection_diagnostics(connection_diagnostics: dict[str, Any]) -> str:
+    availability = connection_diagnostics.get("availability")
+    if availability == "driver_missing":
+        return (
+            "Oracle driver 'oracledb' is not installed. "
+            "Install it in the runtime environment before starting the service."
+        )
+    if availability == "incomplete_settings":
+        return (
+            "Oracle connection settings are incomplete. Missing: "
+            f"{connection_diagnostics.get('missing_settings', [])}"
+        )
+    return "Oracle connection is unavailable."
 
 
 def _normalize_column_name(column: str) -> str:
@@ -389,6 +454,13 @@ def clear_proxy_items_cache() -> None:
     """Clear process-local proxy item cache used by load_proxy_items."""
     global _PROXY_ITEMS_CACHE
     _PROXY_ITEMS_CACHE = None
+    _update_last_load_info(
+        status="cache_cleared",
+        load_succeeded=False,
+        catalog_size=0,
+        used_process_cache=False,
+        force_refresh=False,
+    )
 
 
 @time_execution
@@ -397,12 +469,46 @@ def load_proxy_items(force_refresh: bool = False) -> list[ProxyItem]:
     """Load proxy items from Oracle, using an optional process-local cache."""
     global _PROXY_ITEMS_CACHE
     if not force_refresh and _PROXY_ITEMS_CACHE is not None:
-        logger.debug("Using cached proxy items (%d rows).", len(_PROXY_ITEMS_CACHE))
+        cached_count = len(_PROXY_ITEMS_CACHE)
+        logger.info(
+            "Proxy catalog load reused process cache from '%s' with %d items.",
+            _PROXY_CATALOG_SOURCE,
+            cached_count,
+        )
+        _update_last_load_info(
+            status="loaded_from_process_cache",
+            load_succeeded=True,
+            catalog_size=cached_count,
+            master_row_count=cached_count,
+            used_process_cache=True,
+            force_refresh=force_refresh,
+        )
         return _clone_proxy_items(_PROXY_ITEMS_CACHE)
 
+    logger.info(
+        "Loading proxy catalog from '%s' (force_refresh=%s).",
+        _PROXY_CATALOG_SOURCE,
+        force_refresh,
+    )
     connection = get_connection()
     if connection is None:
-        logger.warning("Oracle connection not configured; returning no proxy items.")
+        connection_diagnostics = get_connection_diagnostics()
+        connection_error = _summarize_connection_diagnostics(connection_diagnostics)
+        logger.error(
+            "Proxy catalog load failed before query execution. source='%s' "
+            "dotenv_path=%s details=%s",
+            _PROXY_CATALOG_SOURCE,
+            connection_diagnostics.get("dotenv_path"),
+            connection_error,
+        )
+        _update_last_load_info(
+            status="connection_unavailable",
+            load_succeeded=False,
+            catalog_size=0,
+            used_process_cache=False,
+            force_refresh=force_refresh,
+            last_error=connection_error,
+        )
         return []
 
     try:
@@ -503,6 +609,20 @@ def load_proxy_items(force_refresh: bool = False) -> list[ProxyItem]:
                     detail_rows = []
         else:
             detail_rows = []
+    except Exception as exc:
+        _update_last_load_info(
+            status="load_failed",
+            load_succeeded=False,
+            catalog_size=0,
+            used_process_cache=False,
+            force_refresh=force_refresh,
+            last_error=str(exc),
+        )
+        logger.exception(
+            "Proxy catalog load raised an error for source '%s'.",
+            _PROXY_CATALOG_SOURCE,
+        )
+        raise
     finally:
         connection.close()
 
@@ -528,6 +648,25 @@ def load_proxy_items(force_refresh: bool = False) -> list[ProxyItem]:
             proxy_items.append(proxy_item)
 
     _PROXY_ITEMS_CACHE = tuple(item.model_copy(deep=True) for item in proxy_items)
+    _update_last_load_info(
+        status="loaded",
+        load_succeeded=True,
+        catalog_size=len(proxy_items),
+        master_row_count=len(master_rows),
+        detail_row_count=len(detail_rows),
+        used_process_cache=False,
+        force_refresh=force_refresh,
+        last_error=None,
+    )
+    logger.info(
+        "Proxy catalog load completed from '%s': master_rows=%d detail_rows=%d "
+        "catalog_size=%d cache_initialized=%s",
+        _PROXY_CATALOG_SOURCE,
+        len(master_rows),
+        len(detail_rows),
+        len(proxy_items),
+        _PROXY_ITEMS_CACHE is not None,
+    )
     return proxy_items
 
 def find_proxy_item_by_code(

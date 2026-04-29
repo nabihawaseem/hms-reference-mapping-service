@@ -46,9 +46,24 @@ Response:
     "decision_stage": "family_match"
   },
   "top_candidates": [
-    {"proxy_code": "PX-001234", "score": 0.83},
-    {"proxy_code": "PX-001111", "score": 0.79},
-    {"proxy_code": "PX-001099", "score": 0.76}
+    {
+      "proxy_id": 1234,
+      "proxy_code": "PX-001234",
+      "proxy_description": "MENS 3PK CREW SOCKS WHITE",
+      "score": 0.83
+    },
+    {
+      "proxy_id": 1111,
+      "proxy_code": "PX-001111",
+      "proxy_description": "MENS 3PK ANKLE SOCKS WHITE",
+      "score": 0.79
+    },
+    {
+      "proxy_id": 1099,
+      "proxy_code": "PX-001099",
+      "proxy_description": "MENS 3PK TRAINER SOCKS WHITE",
+      "score": 0.76
+    }
   ],
   "diagnostics": {
     "parser": {},
@@ -93,7 +108,12 @@ Response:
       "decision_stage": "family_match"
     },
     "top_candidates": [
-      {"proxy_code": "PX-001234", "score": 0.83}
+      {
+        "proxy_id": 1234,
+        "proxy_code": "PX-001234",
+        "proxy_description": "MENS 3PK CREW SOCKS WHITE",
+        "score": 0.83
+      }
     ],
     "diagnostics": {}
   }

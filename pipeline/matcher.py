@@ -161,6 +161,14 @@ def _decision_diagnostics(
     return diagnostics
 
 
+def _candidate_retrieval_debug_fields(retrieval_result: Any) -> dict[str, Any]:
+    return {
+        "candidate_retrieval_level": retrieval_result.retrieval_level,
+        "candidate_retrieval_path": retrieval_result.retrieval_path,
+        "candidate_retrieval_diagnostics": dict(retrieval_result.diagnostics),
+    }
+
+
 def _evaluate_high_score_autoselect(
     candidates: list[MatchCandidate],
     *,
@@ -1042,8 +1050,19 @@ def match_rows(
         if candidate_index is None:
             candidate_index = build_proxy_candidate_index(proxy_records)
         retrieval_result = retrieve_candidates_for_source(source_row, candidate_index)
+        retrieval_debug_fields = _candidate_retrieval_debug_fields(retrieval_result)
         retrieved_proxies = retrieval_result.candidates
         if not retrieved_proxies:
+            logger.warning(
+                "No proxy candidates retrieved for row %s. raw='%s' normalized='%s' "
+                "catalog_size=%d retrieval_path=%s diagnostics=%s",
+                source_row.row_id,
+                raw_description,
+                source_row.normalized_description,
+                len(proxy_records),
+                retrieval_result.retrieval_path,
+                retrieval_result.diagnostics,
+            )
             stage_result = _build_stage_result(
                 source_row,
                 status="review",
@@ -1055,6 +1074,7 @@ def match_rows(
                 debug_fields={
                     **row_cache_debug_fields,
                     **direct_decision_debug,
+                    **retrieval_debug_fields,
                     **_decision_diagnostics(
                         [],
                         auto_selected_by_high_score_rule=False,
@@ -1113,6 +1133,7 @@ def match_rows(
                 top_candidates=family_candidates,
                 debug_fields={
                     **row_cache_debug_fields,
+                    **retrieval_debug_fields,
                     **family_decision_debug,
                 },
             )
@@ -1136,6 +1157,7 @@ def match_rows(
             debug_fields={
                 **row_cache_debug_fields,
                 **direct_decision_debug,
+                **retrieval_debug_fields,
                 **family_decision_debug,
             },
         )

@@ -24,4 +24,5 @@ build/
 *.temp
 *.xlsx
 *.csv
-tests/
+tests/*
+!tests/test_*.py

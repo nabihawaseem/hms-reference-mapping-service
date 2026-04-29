@@ -30,7 +30,9 @@ class BestMatchResponse(BaseModel):
 
 
 class TopCandidateResponse(BaseModel):
+    proxy_id: int
     proxy_code: str
+    proxy_description: str | None = None
     score: float
 
 
